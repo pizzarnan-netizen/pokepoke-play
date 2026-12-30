@@ -1,8 +1,8 @@
 'use strict';
-let PDATA=null,g=null,setupSel={active:null,bench:[]};
+let PDATA=null,g=null,setupSel={activeIdx:null,benchIdx:[]};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json?v=5').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
+fetch('data/play-data.json?v=6').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
 
 function renderSelect(){
  const opts=DATA.decks.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
@@ -15,7 +15,7 @@ function renderSelect(){
  $('#start').onclick=()=>{
    const my=DATA.decks[+$('#myDeck').value],opp=DATA.decks[+$('#oppDeck').value];
    g=newGame(my,opp,Math.random()<0.5);
-   aiSetup(g,1);setupSel={active:null,bench:[]};renderSetup();};
+   aiSetup(g,1);setupSel={activeIdx:null,benchIdx:[]};renderSetup();};
  $('#dlAll').onclick=()=>download('pokepoke-play-records.json',localStorage.getItem('playRecords')||'[]');
 }
 function monHtml(mon,owner,cls){
@@ -32,7 +32,7 @@ function sideHtml(idx){
  const p=g.ps[idx];
  return `<div class="side ${idx===0?'me':''}">
  <div class="side-head"><span>${idx===0?'あなた':'相手'}：${esc(p.deckName)}</span>
- <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0&&g.current===0&&!(g.turn===0&&g.first===0)?' / エネルギー: '+p.zone:''}</span></div>
+ <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0&&g.current===0&&!(g.turn===0&&g.first===0)?' / エネルギー: '+p.zone+'（次: '+p.nextZone+'）':''}</span></div>
  <div class="row">${monHtml(p.active,idx,'active')}</div>
  <div class="row">${[0,1,2].map(i=>monHtml(p.bench[i],idx)).join('')}</div></div>`;
 }
@@ -45,25 +45,26 @@ function boardHtml(){
   +sideHtml(0)+handHtml();
 }
 function renderSetup(){
- const basics=[...new Set(g.ps[0].hand.filter(c=>isPoke(c)&&DATA.cards[c].stage==='たね'))];
+ const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>isBasicPoke(x.c));
  $('#main').innerHTML=`<div class="prompt">${g.first===0?'あなたが先攻':'相手が先攻'}。バトル場に出すポケモンを選んでください</div>
  ${handHtml()}
- <div class="actions">${basics.map(c=>`<button data-active="${esc(c)}">${esc(c)} をバトル場へ</button>`).join('')}</div>`;
+ <div class="actions">${basics.map(x=>`<button data-active="${x.i}">${esc(x.c)} をバトル場へ</button>`).join('')}</div>`;
  document.querySelectorAll('[data-active]').forEach(b=>b.onclick=()=>{
-   setupSel.active=b.dataset.active;renderSetupBench();});
+   setupSel.activeIdx=+b.dataset.active;renderSetupBench();});
 }
 function renderSetupBench(){
- const rest=g.ps[0].hand.slice();rest.splice(rest.indexOf(setupSel.active),1);
- const basics=[...new Set(rest.filter(c=>isPoke(c)&&DATA.cards[c].stage==='たね'))];
- $('#main').innerHTML=`<div class="prompt">バトル場: ${esc(setupSel.active)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
- <div class="actions">${basics.map(c=>`<button data-bench="${esc(c)}" ${setupSel.bench.includes(c)?'style="background:#ffd94d;color:#111"':''}>${esc(c)}</button>`).join('')}</div>
+ const activeName=g.ps[0].hand[setupSel.activeIdx];
+ const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>x.i!==setupSel.activeIdx&&isBasicPoke(x.c));
+ $('#main').innerHTML=`<div class="prompt">バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
+ <div class="actions">${basics.map(x=>`<button data-bench="${x.i}" ${setupSel.benchIdx.includes(x.i)?'style="background:#ffd94d;color:#111"':''}>${esc(x.c)}</button>`).join('')}</div>
  <button class="btn" id="go">この配置で開始</button>`;
  document.querySelectorAll('[data-bench]').forEach(b=>b.onclick=()=>{
-   const c=b.dataset.bench;const i=setupSel.bench.indexOf(c);
-   if(i>=0)setupSel.bench.splice(i,1);else if(setupSel.bench.length<3)setupSel.bench.push(c);
+   const i=+b.dataset.bench;const j=setupSel.benchIdx.indexOf(i);
+   if(j>=0)setupSel.benchIdx.splice(j,1);else if(setupSel.benchIdx.length<3)setupSel.benchIdx.push(i);
    renderSetupBench();});
- $('#go').onclick=()=>{humanSetup(g,setupSel.active,setupSel.bench);g.phase='main';
-   g.record.push({type:'setup',first:g.first===0?'human':'ai',active:setupSel.active,bench:setupSel.bench,
+ $('#go').onclick=()=>{const benchNames=setupSel.benchIdx.map(i=>g.ps[0].hand[i]);
+   humanSetup(g,activeName,benchNames);g.phase='main';
+   g.record.push({type:'setup',first:g.first===0?'human':'ai',active:activeName,bench:benchNames,
      myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName});
    startTurn(g,g.first);advance();};
 }
@@ -83,8 +84,7 @@ function renderPending(){
    const o=g.pending.options[+b.dataset.i];
    g.record.push({turn:g.turn,state:stateSummary(g,0),legal:g.pending.options.map(x=>x.label),chosen:o.label,pending:g.pending.kind});
    g.pending=null;o.apply();checkKO(g);
-   if(g._endAfterPending!==undefined){const i=g._endAfterPending;delete g._endAfterPending;endTurn(g,i);}
-   if(g._nextTurn!==undefined&&!g.pending){const n=g._nextTurn;delete g._nextTurn;g.turn++;startTurn(g,n);}
+   runPendingContinuations(g);
    advance();});
 }
 function renderMain(){
@@ -99,11 +99,11 @@ function renderMain(){
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
  const rec={startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
-   winner:g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
+   winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
  localStorage.setItem('playRecords',JSON.stringify(all));
  $('#main').innerHTML=boardHtml()
-  +`<div class="result">${g.winner===0?'勝ち！':'負け'}</div>`
+  +`<div class="result">${g.winner==='draw'?'引き分け':g.winner===0?'勝ち！':'負け'}</div>`
   +`<button class="btn" id="dl">この対戦の記録をダウンロード（JSON）</button>
     <button class="btn sub" id="cp">記録をコピー</button>
     <button class="btn sub" id="again">もう一戦</button>`+logHtml();
