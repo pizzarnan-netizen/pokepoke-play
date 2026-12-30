@@ -1,7 +1,8 @@
 
 /* ポケポケ擬似対戦エンジン（環境デッキ50種のカード範囲） */
 'use strict';
-const WEAK = {'草':'炎','炎':'水','水':'雷','雷':'闘','超':'悪','闘':'草','悪':'草','鋼':'炎','ドラゴン':null,'無色':null};
+const WEAK = {'草':'炎','炎':'水','水':'雷','雷':'闘','超':'悪','闘':'超','悪':'草','鋼':'炎','ドラゴン':null,'無色':'闘'};
+function weaknessOf(mon){const c=card(mon.name);return ('weakness' in c)?c.weakness:WEAK[c.type];}
 let DATA=null, rng=Math.random;
 function setData(d){DATA=d;}
 function setRng(f){rng=f;}
@@ -152,7 +153,7 @@ function attackDamageCalc(g,idx,mon,atk){
  if(mons(g.ps[idx]).some(x=>x.name==='ルカリオ')&&card(mon.name).type==='闘')dmg+=20;
  if(g.stadium&&g.stadium.name==='トレーニングエリア'&&card(mon.name).stage==='1進化')dmg+=10;
  if(g.stadium&&g.stadium.name==='いにしえの闘技場'&&card(mon.name).type==='闘'&&opp.active&&isEx(opp.active.name))dmg+=20;
- if(opp.active&&dmg>0&&WEAK[card(opp.active.name).type]===card(mon.name).type)dmg+=20;
+ if(opp.active&&dmg>0&&weaknessOf(opp.active)===card(mon.name).type)dmg+=20;
  return Math.max(0,dmg);
 }
 
@@ -335,7 +336,7 @@ function useTrainer(g,idx,name,target){
   case 'エレキジェネレーター': if(coin()){const t=p.bench.find(m=>card(m.name).type==='雷');if(t)t.energy.push('雷');}break;
   case 'フレイムパッチ': if(p.active&&card(p.active.name).type==='炎'&&p.discardEnergy.includes('炎')){
     p.discardEnergy.splice(p.discardEnergy.indexOf('炎'),1);p.active.energy.push('炎');}break;
-  case 'ぎんいろのはね': {const lugia=mons(p).find(m=>baseName(m.name)==='ルギアex');
+  case 'ぎんいろのはね': {const lugia=(p.active&&baseName(p.active.name)==='ルギアex')?p.active:null;
     if(lugia){let n=0;while(n<2&&p.discardEnergy.includes('水')){p.discardEnergy.splice(p.discardEnergy.indexOf('水'),1);lugia.energy.push('水');n++;}}break;}
   case 'エレメンタルつけかえ': {if(p.active){for(const m of p.bench){const i=m.energy.findIndex(e=>['炎','水','雷'].includes(e));
     if(i>=0){p.active.energy.push(m.energy.splice(i,1)[0]);break;}}}break;}
@@ -518,7 +519,8 @@ function startTurn(g,idx){
  p.flags={youngster:p.flags.youngster};
  if(!(g.turn===0&&idx===g.first)){draw(g,p,1);}
  p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);
- log(g,'--- '+(idx===0?'あなた':'相手')+'の番（'+p.turns+'ターン目）エネルギー: '+p.zone+' ---');
+ const noEnergy=(g.turn===0&&idx===g.first);
+ log(g,'--- '+(idx===0?'あなた':'相手')+'の番（'+p.turns+'ターン目）'+(noEnergy?'エネルギーなし（先攻1ターン目）':'エネルギー: '+p.zone)+' ---');
  if(p.active&&p.active.cond.includes('ねむり')&&coin()){p.active.cond=p.active.cond.filter(c=>c!=='ねむり');log(g,p.active.name+' は目を覚ました');}
 }
 function endTurn(g,idx){
@@ -564,11 +566,61 @@ function stateSummary(g,idx){
 }
 
 /* AI: 既存シミュレーションの原則を簡略化した貪欲判断 */
+// 効果が発揮されないトレーナーズは使わない（手札の浪費防止）
+function aiTrainerUseful(g,idx,a){
+ const p=g.ps[idx],opp=g.ps[1-idx],name=a.card;
+ const deckHas=f=>p.deck.some(f);
+ switch(name){
+  case '当たりつきアイス': return !!(p.active&&p.active.dmg>0);
+  case '博士の研究': case 'セレナの選択': return p.deck.length>0&&p.hand.length<10;
+  case 'モンスターボール': return p.hand.length<10&&deckHas(c=>isPoke(c)&&card(c).stage==='たね');
+  case 'カナリィ': return p.hand.length<10&&deckHas(c=>isPoke(c)&&card(c).stage==='たね'&&card(c).type==='雷');
+  case 'シトロン': return p.hand.length<10&&deckHas(c=>['レアコイル','エレザード','シトロンのリュック'].includes(c));
+  case 'ルチア': return p.hand.length<10&&deckHas(c=>isPoke(c)&&card(c).stage==='たね'&&card(c).hp<=50);
+  case 'ハルカ': return p.hand.length<10&&deckHas(c=>isPoke(c));
+  case 'モノマネむすめ': return opp.hand.length>p.hand.length;
+  case 'マーズ': return opp.hand.length>Math.max(0,3-opp.points);
+  case 'レッドカード': return opp.hand.length>=4;
+  case 'エレキジェネレーター': return p.bench.some(m=>card(m.name).type==='雷');
+  case 'フレイムパッチ': return !!(p.active&&card(p.active.name).type==='炎'&&p.discardEnergy.includes('炎'));
+  case 'ぎんいろのはね': return !!(p.active&&baseName(p.active.name)==='ルギアex'&&p.discardEnergy.includes('水'));
+  case 'エレメンタルつけかえ': return !!(p.active&&p.bench.some(m=>m.energy.some(e=>['炎','水','雷'].includes(e))));
+  case 'チリ': return mons(p).some(m=>['ナマズン','パルデアドオー'].includes(baseName(m.name)));
+  case 'ミツル': return mons(p).some(m=>card(m.name).stage==='2進化');
+  case 'オーリム博士': return p.discardEnergy.length>0&&mons(p).some(m=>['ウガツホムラ','ハバタクカミ','コライドンex'].includes(baseName(m.name)));
+  case 'スピーダー': return !!(p.active&&p.bench.length&&retreatCost(g,idx,p.active)>0&&p.active.energy.length===retreatCost(g,idx,p.active)-1);
+  case 'フィールドブロアー': return a.target==='stadium'?(!!g.stadium&&g.stadium.owner!==idx):!!(a.target&&mons(opp).includes(a.target)&&a.target.tool);
+  default: return true;
+ }
+}
+function aiAbilityUseful(g,idx,a){
+ const p=g.ps[idx],opp=g.ps[1-idx];
+ switch(a.mon.name){
+  case 'イエッサンex': return !!(p.active&&p.active.dmg>0);
+  case 'ピジョット': return p.deck.length>0&&p.hand.length<10;
+  case 'モルフォン': return mons(opp).some(m=>m.dmg>0);
+  case 'サザンドラ': return hpLeft(g,idx,a.mon)>30;
+  default: return true;
+ }
+}
+function aiToolUseful(g,idx,a){
+ const p=g.ps[idx],mon=a.mon,c=card(mon.name);
+ switch(a.card){
+  case 'しんかのきせき': case '小さなふうせん': return c.stage==='たね';
+  case 'リーフマント': return c.type==='草';
+  case 'ウォーターボート': return c.type==='水';
+  case 'でんきだま': return baseName(mon.name)==='ピカチュウex';
+  case 'いんちきバリ': return c.type==='悪';
+  case 'まもりのポンチョ': return p.bench.includes(mon);
+  case 'ジャイアントボム': case 'ゴツゴツメット': return p.active===mon;
+  default: return true;
+ }
+}
 function aiChoose(g,idx,actions){
  const p=g.ps[idx],opp=g.ps[1-idx];
  const byType=t=>actions.filter(a=>a.type===t);
  // 特性（ダメージ・ドロー・加速）
- const ab=byType('ability');if(ab.length)return ab[0];
+ const ab=byType('ability').filter(a=>aiAbilityUseful(g,idx,a));if(ab.length)return ab[0];
  // 進化
  const ev=byType('evolve');if(ev.length)return ev.sort((a,b)=>card(b.card).hp-card(a.card).hp)[0];
  // ベンチ（ミライドン/コライドンは温存、リーシャンは前に）
@@ -576,7 +628,7 @@ function aiChoose(g,idx,actions){
  if(bench.length&&(p.bench.length<2||bench.some(a=>a.card==='リーシャン')))
    return bench.sort((a,b)=>(b.card==='リーシャン')-(a.card==='リーシャン'))[0];
  // サポート・グッズ
- const tr=byType('trainer');
+ const tr=byType('trainer').filter(a=>aiTrainerUseful(g,idx,a));
  const priority=['博士の研究','モンスターボール','カナリィ','シトロン','ルチア','ハルカ','セレナの選択','モノマネむすめ','マーズ','レッドカード','ふしぎなアメ','そうじゅくエキス','ミクリ','エレキジェネレーター','フレイムパッチ','ぎんいろのはね','エレメンタルつけかえ','チリ','ミツル','オーリム博士','スピーダー','フィールドブロアー','当たりつきアイス'];
  for(const name of priority){const a=tr.find(x=>x.card===name);if(a){
    if(name==='モノマネむすめ'&&opp.hand.length<=p.hand.length)continue;
@@ -588,9 +640,28 @@ function aiChoose(g,idx,actions){
      const ko=cands.find(a=>bestAtk>=hpLeft(g,1-idx,a.target));if(ko)return ko;}}
  const heal=tr.find(x=>['エリカ','リーリエ','ポケモンセンターのお姉さん'].includes(x.card)&&x.target&&x.target.dmg>=40);
  if(heal)return heal;
+ // ダメージ追加系は、追加でKOに届く時だけ使う
+ if(p.active&&opp.active&&!p.usedSupporter){
+   const bestAtk=Math.max(0,...card(p.active.name).attacks.filter(a=>canPay(p.active,a.cost)).map(a=>attackDamageCalc(g,idx,p.active,a)));
+   const buffs=[['サカキ',10,true],['コルニ',30,card(p.active.name).type==='闘'&&isEx(opp.active.name)],
+     ['カンナ',30,['ジュゴン','パルシェン','ラプラス'].includes(baseName(p.active.name))],
+     ['シトロンのリュック',20,['レアコイル','エレザード'].includes(baseName(p.active.name))]];
+   for(const [name,bonus,ok] of buffs){const a=tr.find(x=>x.card===name);
+     if(a&&ok&&bestAtk>0&&bestAtk<hpLeft(g,1-idx,opp.active)&&bestAtk+bonus>=hpLeft(g,1-idx,opp.active))return a;}}
  const stadium=byType('stadium');if(stadium.length&&!g.stadium)return stadium[0];
- const se=byType('stadiumEffect');if(se.length)return se[0];
- const tool=byType('tool');if(tool.length)return tool[0];
+ const se=byType('stadiumEffect').filter(a=>{
+   if(g.stadium.name==='あまくかおる森')return p.hand.length<10;
+   if(g.stadium.name==='にじいろの洞窟'){
+     if(p.attached||(g.turn===0&&idx===g.first))return false;
+     if(!p.active)return true;
+     const need=new Set();
+     for(const atk of card(p.active.name).attacks)for(const [t,n] of Object.entries(atk.cost))
+       if(t!=='無色'&&p.active.energy.filter(e=>e===t).length<n)need.add(t);
+     return !need.has(p.zone);}
+   return true;});
+ if(se.length)return se[0];
+ const tool=byType('tool').filter(a=>aiToolUseful(g,idx,a));
+ if(tool.length)return tool.sort((a,b)=>(b.mon===p.active)-(a.mon===p.active))[0];
  // エネルギー付け: ワザに近いポケモン優先
  const at=byType('attach');
  if(at.length){const score=m=>{const atks=card(m.name).attacks;if(!atks.length)return -1;

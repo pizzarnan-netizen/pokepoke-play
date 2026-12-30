@@ -2,7 +2,7 @@
 let PDATA=null,g=null,setupSel={active:null,bench:[]};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json?v=4').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
+fetch('data/play-data.json?v=5').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
 
 function renderSelect(){
  const opts=DATA.decks.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
@@ -32,7 +32,7 @@ function sideHtml(idx){
  const p=g.ps[idx];
  return `<div class="side ${idx===0?'me':''}">
  <div class="side-head"><span>${idx===0?'あなた':'相手'}：${esc(p.deckName)}</span>
- <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0?' / エネルギー: '+p.zone:''}</span></div>
+ <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0&&g.current===0&&!(g.turn===0&&g.first===0)?' / エネルギー: '+p.zone:''}</span></div>
  <div class="row">${monHtml(p.active,idx,'active')}</div>
  <div class="row">${[0,1,2].map(i=>monHtml(p.bench[i],idx)).join('')}</div></div>`;
 }
