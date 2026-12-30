@@ -125,7 +125,8 @@ function resolveWinner(g){if(g.winner!==null)return;
  if(cond[0]&&cond[1]){g.winner=cond[0]===cond[1]?'draw':(cond[0]>cond[1]?0:1);
   log(g,g.winner==='draw'?'引き分け':(g.winner===0?'あなたの勝ち':'相手の勝ち'));return;}
  for(let i=0;i<2;i++)if(cond[i]){g.winner=i;log(g,i===0?'あなたの勝ち':'相手の勝ち');return;}}
-// ワザダメージへの追加（サカキ等）と弱点。対象がバトル場かどうかで適用範囲が変わる
+// ワザダメージへの追加（サカキ等）と弱点。弱点+20はバトル場の対象のみで、
+// ベンチへの狙撃・追加ダメージには付かない（フーパ「デビルハンド」含む）。
 function attackBonus(g,idx,mon,target){
  const opp=g.ps[1-idx];let bonus=0;const isActiveTarget=opp.active===target;
  if(mon.debuff)bonus-=mon.debuff;
@@ -296,6 +297,8 @@ function doAttack(g,idx,mon,atk,targetMon){
    const t=targetMon||opp.bench.slice().sort((a,b)=>hpLeft(g,1-idx,a)-hpLeft(g,1-idx,b))[0];
    if(t)dealDamage(g,1-idx,t,+mm[1],{attack:true,attacker:mon,from:idx});
  } else if(eff.includes('相手のポケモンをランダムに6回選び')){
+   // フーパ「デビルハンド」: 対象ごとに集計してからdealDamageへ。
+   // attackBonus側で弱点はバトル場のみに付き、ベンチには付かない。
    const hits=new Map();for(let i=0;i<6;i++){const list=mons(opp);if(!list.length)break;const t=pick(list);hits.set(t,(hits.get(t)||0)+20);}for(const [t,d] of hits)dealDamage(g,1-idx,t,d,{attack:true,attacker:mon,from:idx});
  } else if(eff.includes('相手のベンチポケモンを1匹選び、バトルポケモンと入れ替える。入れ替えた場合')){
    const t=targetMon&&opp.bench.includes(targetMon)?targetMon:opp.bench[0];
