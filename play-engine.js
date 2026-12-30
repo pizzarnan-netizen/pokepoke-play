@@ -296,7 +296,7 @@ function doAttack(g,idx,mon,atk,targetMon){
    const t=targetMon||opp.bench.slice().sort((a,b)=>hpLeft(g,1-idx,a)-hpLeft(g,1-idx,b))[0];
    if(t)dealDamage(g,1-idx,t,+mm[1],{attack:true,attacker:mon,from:idx});
  } else if(eff.includes('相手のポケモンをランダムに6回選び')){
-   for(let i=0;i<6;i++){const list=mons(opp);if(!list.length)break;dealDamage(g,1-idx,pick(list),20,{attack:true,attacker:mon,from:idx});}
+   const hits=new Map();for(let i=0;i<6;i++){const list=mons(opp);if(!list.length)break;const t=pick(list);hits.set(t,(hits.get(t)||0)+20);}for(const [t,d] of hits)dealDamage(g,1-idx,t,d,{attack:true,attacker:mon,from:idx});
  } else if(eff.includes('相手のベンチポケモンを1匹選び、バトルポケモンと入れ替える。入れ替えた場合')){
    const t=targetMon&&opp.bench.includes(targetMon)?targetMon:opp.bench[0];
    if(t&&t.tool==='クリアヴェール')log(g,'クリアヴェールでワザの効果を受けない');
@@ -496,7 +496,7 @@ function useTrainer(g,idx,name,target){
     if(healed&&coin()&&p.hand.length<10){p.hand.push('当たりつきアイス');g._keepCard=true;}break;}
   case 'イリマ': {const t=target;if(t){const wasActive=p.active===t;
     if(wasActive)p.active=null;else p.bench=p.bench.filter(m=>m!==t);
-    if(p.hand.length<10)p.hand.push(t.name);p.discard.push(...t.stack);if(t.tool)p.discard.push(t.tool);
+    for(const c of [t.name,...t.stack]){if(p.hand.length<10)p.hand.push(c);else p.discard.push(c);}if(t.tool)p.discard.push(t.tool);
     p.discardEnergy.push(...t.energy);checkKO(g);}break;}
   case 'フトゥー博士': {const t=target;if(t){const wasActive=p.active===t;
     if(wasActive)p.active=null;else p.bench=p.bench.filter(m=>m!==t);
@@ -555,8 +555,8 @@ function trainerTargets(g,idx,name){
   case 'エリカ': return mons(p).filter(m=>hasType(m,'草')&&m.dmg>0);
   case 'リーリエ': return mons(p).filter(m=>card(m.name).stage==='2進化'&&m.dmg>0);
   case 'ポケモンセンターのお姉さん': return mons(p).filter(m=>m.dmg>0||m.cond.length);
-  case 'イリマ': return mons(p).filter(m=>hasType(m,'無色')&&m.dmg>0&&(p.active!==m||p.bench.length>0));
-  case 'フトゥー博士': return mons(p).filter(m=>FUTURE.includes(baseName(m.name))&&(p.active!==m||p.bench.length>0));
+  case 'イリマ': return mons(p).filter(m=>hasType(m,'無色')&&m.dmg>0);
+  case 'フトゥー博士': return mons(p).filter(m=>FUTURE.includes(baseName(m.name)));
   case 'そうじゅくエキス': return mons(p).filter(m=>hasType(m,'草')&&canEvolve(g,idx,m)&&p.deck.some(c=>isPoke(c)&&hasType(c,'草')&&card(c).evolvesFrom===baseName(m.name)));
   case 'ミクリ': return mons(p).filter(m=>hasType(m,'水')&&maxHp(g,idx,m)<=50&&p.deck.some(c=>isPoke(c)&&hasType(c,'水')&&card(c).evolvesFrom===baseName(m.name)));
   case 'フィールドブロアー': {const list=mons(p).concat(mons(opp)).filter(m=>m.tool);if(g.stadium)list.push('stadium');return list;}
@@ -750,6 +750,7 @@ function startTurn(g,idx){
 }
 function endTurn(g,idx){
  const p=g.ps[idx],opp=g.ps[1-idx];
+ if(!p.attached&&p.zone&&!(g.turn===0&&idx===g.first))p.discardEnergy.push(p.zone);
  // 番の終わり効果（自分の番の終わりのもの）
  if(p.active&&['エンテイex','スイクンex','ライコウex'].includes(p.active.name))draw(g,p,1);
  if(p.turns===1){const z=mons(p).find(m=>m.name==='ゼラオラ');if(z)z.energy.push('雷');}
