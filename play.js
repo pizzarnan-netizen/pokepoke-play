@@ -2,7 +2,7 @@
 let DATA=null,g=null,setupSel={active:null,bench:[]};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json').then(r=>r.json()).then(d=>{DATA=d;setData(d);renderSelect();});
+fetch('data/play-data.json?v=3').then(r=>r.json()).then(d=>{DATA=d;setData(d);renderSelect();});
 
 function renderSelect(){
  const opts=DATA.decks.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
