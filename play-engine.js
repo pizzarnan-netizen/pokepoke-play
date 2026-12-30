@@ -39,7 +39,7 @@ function draw(g,p,n){let d=0;for(let i=0;i<n;i++){if(!p.deck.length||p.hand.leng
 function log(g,s){g.log.push(s);}
 
 function newGame(deckA,deckB,humanFirst){
- const g={ps:[newPlayer(deckA),newPlayer(deckB)],turn:0,current:humanFirst?0:1,first:humanFirst?0:1,winner:null,stadium:null,log:[],record:[],pending:null,phase:'setup',revenge:[false,false],startedAt:new Date().toISOString()};
+ const g={ps:[newPlayer(deckA),newPlayer(deckB)],turn:0,current:humanFirst?0:1,first:humanFirst?0:1,winner:null,stadium:null,log:[],record:[],aiThoughts:[],pending:null,phase:'setup',revenge:[false,false],startedAt:new Date().toISOString()};
  for(const p of g.ps){shuffle(p.deck);p.hand=p.deck.splice(0,5);
   if(!p.hand.some(c=>isBasicPoke(c))){
    const bi=p.deck.findIndex(c=>isBasicPoke(c));
@@ -1138,17 +1138,102 @@ function aiChoose(g,idx,actions){
  if(bench.length&&p.bench.length<3)return bench[0];
  return actions.find(a=>a.type==='end');
 }
+
+/* AIの候補手と評価（表示・記録用。判断そのものはaiChooseの優先順パイプライン） */
+const AI_PHASE={ability:1,evolve:2,bench:3,trainer:4,stadium:5,stadiumEffect:6,tool:7,attach:8,retreat:9,attack:10,end:11};
+const AI_TRAINER_PRIORITY=['博士の研究','モンスターボール','カナリィ','シトロン','ルチア','ハルカ','セレナの選択','モノマネむすめ','マーズ','レッドカード','ふしぎなアメ','そうじゅくエキス','ミクリ','エレキジェネレーター','フレイムパッチ','ぎんいろのはね','エレメンタルつけかえ','チリ','ミツル','オーリム博士','フィールドブロアー','当たりつきアイス','若手調査員','イリマ','フトゥー博士','アカギ','グリーンの挑発','エリカ','リーリエ','ポケモンセンターのお姉さん','サカキ','コルニ','カンナ','シトロンのリュック','ナツメ','むしよけスプレー','スピーダー'];
+function aiCandidate(g,idx,a,chosen){
+ const p=g.ps[idx];
+ let score=0,reason='',useful=true;
+ switch(a.type){
+  case 'attack':{
+   score=attackScore(g,idx,a);
+   reason=score>=1000?'相手バトルポケモンをきぜつさせられる'
+     :score>=600?'ベンチのポケモンをきぜつさせられる'
+     :score>0?'ダメージと追加効果の価値で評価':'今撃っても価値が低い';
+   useful=score>0;break;}
+  case 'ability':{
+   useful=aiAbilityUseful(g,idx,a);
+   score=useful?aiAbilityScore(g,idx,a):-999;
+   reason=useful?'今使うと効果が発揮される':'今使うと効果が薄いので見送り';break;}
+  case 'evolve':{
+   score=100+card(a.card).hp/10;reason='進化して打点とHPを上げる';break;}
+  case 'bench':{
+   score=80+card(a.card).hp/10+(a.card==='リーシャン'?50:0)+(a.useAbility?60:0);
+   reason=a.card==='リーシャン'?'グッズ封じの壁として前に出す準備'
+     :a.useAbility?'特性を今使うために出す'
+     :p.bench.length>=2?'ベンチ3枠目は進化先など条件付き（枠を予約）':'ベンチを展開する';
+   if(p.bench.length>=2&&a.card!=='リーシャン'&&!a.useAbility&&
+      !p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card)))useful=false;
+   break;}
+  case 'trainer':{
+   useful=aiTrainerUseful(g,idx,a);
+   const pi=AI_TRAINER_PRIORITY.indexOf(a.card);
+   score=useful?120-(pi<0?40:pi):-999;
+   reason=useful?'採用目的に合う局面':'効果が発揮されないので温存（無条件では使わない）';break;}
+  case 'stadium':{
+   useful=aiStadiumUseful(g,idx,a);score=useful?60:-999;
+   reason=useful?'自分の場に合う／相手のスタジアムを割る':'今出す価値が薄いので温存';break;}
+  case 'stadiumEffect':{score=55;reason='スタジアム効果を使う';break;}
+  case 'tool':{
+   useful=aiToolUseful(g,idx,a);score=useful?40+aiToolScore(g,idx,a):-999;
+   reason=useful?'効果のある相手・場面':'効果が発揮されない付け先';break;}
+  case 'attach':{
+   score=energyNeedScore(g,idx,a.mon,p.zone);
+   reason=score>30?'次のワザに必要なエネルギー':score>-80?'エネルギー付け先の必要度で選択':'付けても無駄になる';
+   useful=score>-80;break;}
+  case 'retreat':{
+   const cur=p.active?bestAttackScore(g,idx,p.active):-999;
+   const nxt=bestAttackScore(g,idx,a.target);
+   score=nxt-cur;
+   reason=p.active&&p.active.name==='リーシャン'?'リーシャンは基本前に残す（勝機がある時だけにげる）'
+     :'ベンチの打点と前の残りHPで判断';
+   useful=score>30&&cur<1000;break;}
+  case 'end':{score=0;reason='他に有効な手がなければ番を終わる';break;}
+  default:{score=0;reason='';}
+ }
+ // 表示用ラベル: 選ばれなかった手札のカード名は伏せる（手札が透けないように）
+ let publicLabel=a.label;
+ if(!chosen){
+  if(a.type==='bench')publicLabel='たねポケモンをベンチに出す（手札）';
+  else if(a.type==='evolve')publicLabel=a.mon.name+' を進化させる（手札）';
+  else if(a.type==='trainer')publicLabel=(card(a.card).kind||'トレーナーズ')+'を使う（手札）';
+  else if(a.type==='tool')publicLabel='どうぐを '+a.mon.name+' につける（手札）';
+  else if(a.type==='stadium')publicLabel='スタジアムを出す（手札）';
+ }
+ return {label:a.label,publicLabel,type:a.type,phase:AI_PHASE[a.type]||99,
+   score:Math.round(score),useful,reason,chosen:!!chosen};
+}
+function aiExplain(g,idx,actions,chosen){
+ const cands=actions.map(a=>aiCandidate(g,idx,a,a===chosen));
+ // 選んだ手を先頭に、残りは評価の高い順（ワザの評価も見えるように）
+ cands.sort((x,y)=>(y.chosen-x.chosen)||(y.score-x.score)||(x.phase-y.phase));
+ return cands;
+}
 function aiPlayTurn(g,idx){
  let guard=0;
+ if(idx===1)g.aiThoughts=[];
  while(g.winner===null&&g.current===idx&&guard++<80){
    if(g.pending){
-     if(g.pending.player===idx||g._aiVsAi){g.pending.options[0].apply();g.pending=null;checkKO(g);runPendingContinuations(g);continue;}
+     if(g.pending.player===idx||g._aiVsAi){
+       const pend=g.pending,opt=pend.options[0];
+       const entry={type:'ai-pending',turn:g.turn,state:stateSummary(g,0),aiHand:g.ps[1].hand.slice(),
+         legal:pend.options.map(o=>o.label),chosen:opt.label,pending:pend.kind,prompt:pend.prompt};
+       g.record.push(entry);
+       if(idx===1)g.aiThoughts.push({chosen:opt.label,candidates:pend.options.map((o,i)=>({
+         label:o.label,publicLabel:o.label,type:'pending',score:i===0?100:0,useful:i===0,
+         reason:i===0?'選択肢の先頭（既定の選択）':'',chosen:i===0}))});
+       pend.options[0].apply();g.pending=null;checkKO(g);runPendingContinuations(g);continue;}
      break;}
    const actions=legalActions(g,idx);
    const a=aiChoose(g,idx,actions);
+   const candidates=aiExplain(g,idx,actions,a);
+   g.record.push({type:'ai',turn:g.turn,state:stateSummary(g,0),aiHand:g.ps[1].hand.slice(),
+     legal:actions.map(x=>x.label),chosen:a.label,candidates});
+   if(idx===1)g.aiThoughts.push({chosen:a.label,candidates});
    applyAction(g,idx,a);
    if(a.type==='attack'||a.type==='end')break;
  }
  if(!g.pending)runPendingContinuations(g);
 }
-if(typeof module!=='undefined')module.exports={setData,setRng,newGame,aiSetup,humanSetup,startTurn,endTurn,legalActions,applyAction,aiPlayTurn,aiChoose,stateSummary,hpLeft,maxHp,card,mons,checkKO,attackDamageCalc,attackScore,dealDamage,addCond,canEvolve,trainerUsable,evolveMon,switchActive,runPendingContinuations,energyNeedScore,newMon,hasType};
+if(typeof module!=='undefined')module.exports={setData,setRng,newGame,aiSetup,humanSetup,startTurn,endTurn,legalActions,applyAction,aiPlayTurn,aiChoose,aiExplain,stateSummary,hpLeft,maxHp,card,mons,checkKO,attackDamageCalc,attackScore,dealDamage,addCond,canEvolve,trainerUsable,evolveMon,switchActive,runPendingContinuations,energyNeedScore,newMon,hasType};

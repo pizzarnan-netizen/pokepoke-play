@@ -4,18 +4,22 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 fetch('data/play-data.json?v=6').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
 
+let myDeckIdx=9;
+function startGame(){
+ const my=DATA.decks[myDeckIdx];
+ const opp=DATA.decks[Math.floor(Math.random()*DATA.decks.length)]; // 相手は環境50種からランダム
+ g=newGame(my,opp,Math.random()<0.5);
+ aiSetup(g,1);setupSel={activeIdx:null,benchIdx:[]};renderSetup();
+}
 function renderSelect(){
  const opts=DATA.decks.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
  $('#main').innerHTML=`
  <label>自分のデッキ</label><select id="myDeck">${opts}</select>
- <label>相手のデッキ</label><select id="oppDeck">${opts}</select>
- <button class="btn" id="start">対戦開始（先攻後攻ランダム）</button>
+ <div style="font-size:13px;color:#bbb;margin:2px 0 8px">相手のデッキ：環境${DATA.decks.length}種からランダム（対戦開始時に表示）</div>
+ <button class="btn" id="start">対戦開始（相手・先攻後攻ランダム）</button>
  <button class="btn sub" id="dlAll">保存済みの記録をダウンロード</button>`;
- $('#myDeck').value=9;$('#oppDeck').value=0;
- $('#start').onclick=()=>{
-   const my=DATA.decks[+$('#myDeck').value],opp=DATA.decks[+$('#oppDeck').value];
-   g=newGame(my,opp,Math.random()<0.5);
-   aiSetup(g,1);setupSel={activeIdx:null,benchIdx:[]};renderSetup();};
+ $('#myDeck').value=myDeckIdx;
+ $('#start').onclick=()=>{myDeckIdx=+$('#myDeck').value;startGame();};
  $('#dlAll').onclick=()=>download('pokepoke-play-records.json',localStorage.getItem('playRecords')||'[]');
 }
 function monHtml(mon,owner,cls){
@@ -46,7 +50,7 @@ function boardHtml(){
 }
 function renderSetup(){
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>isBasicPoke(x.c));
- $('#main').innerHTML=`<div class="prompt">${g.first===0?'あなたが先攻':'相手が先攻'}。バトル場に出すポケモンを選んでください</div>
+ $('#main').innerHTML=`<div class="prompt">相手は「${esc(g.ps[1].deckName)}」。${g.first===0?'あなたが先攻':'相手が先攻'}。バトル場に出すポケモンを選んでください</div>
  ${handHtml()}
  <div class="actions">${basics.map(x=>`<button data-active="${x.i}">${esc(x.c)} をバトル場へ</button>`).join('')}</div>`;
  document.querySelectorAll('[data-active]').forEach(b=>b.onclick=()=>{
@@ -91,25 +95,61 @@ function renderMain(){
  const actions=legalActions(g,0);
  $('#main').innerHTML=boardHtml()
   +`<div class="actions">${actions.map((a,i)=>`<button data-i="${i}" class="${a.type==='attack'?'atk':a.type==='end'?'end':''}">${esc(a.label)}</button>`).join('')}</div>`
-  +`<button class="btn sub" id="surrender">投了</button>`+logHtml();
+  +`<button class="btn sub" id="surrender">投了</button>`+aiThoughtHtml()+logHtml();
  document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{
    const a=actions[+b.dataset.i];recordAction(a,actions);applyAction(g,0,a);advance();});
  $('#surrender').onclick=()=>{g.winner=1;g.record.push({type:'surrender'});renderResult();};
 }
+
+function aiThoughtHtml(){
+ if(!g.aiThoughts||!g.aiThoughts.length)return '';
+ const rows=g.aiThoughts.map(t=>{
+  const cands=t.candidates.slice(0,5).map(c=>
+   `<div class="cand${c.chosen?' chosen':''}">${c.chosen?'▶':'・'} ${esc(c.publicLabel)} <span class="score">評価${c.score}</span>${c.reason?`<span class="why">${esc(c.reason)}</span>`:''}</div>`).join('');
+  return `<div class="thought">${cands}</div>`;}).join('');
+ return `<details class="ai-think" open><summary>AIの考え（直近の相手の番）</summary>
+ <div class="ai-note">▶が選んだ手。評価は種類内の比較が中心で、選択は「特性→進化→ベンチ→トレーナーズ→エネルギー→にげる→ワザ」の優先順。選ばれなかった手札のカード名は伏せています。</div>
+ ${rows}</details>`;
+}
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:10,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
- const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
- localStorage.setItem('playRecords',JSON.stringify(all));
+ if(!g._saved){g._saved=true;
+  const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
+  localStorage.setItem('playRecords',JSON.stringify(all));}
+ const recText=JSON.stringify(rec);
+ const subject='ポケポケ擬似対戦の記録 '+rec.myDeck+' vs '+rec.oppDeck;
  $('#main').innerHTML=boardHtml()
-  +`<div class="result">${g.winner==='draw'?'引き分け':g.winner===0?'勝ち！':'負け'}</div>`
-  +`<button class="btn" id="dl">この対戦の記録をダウンロード（JSON）</button>
+  +`<div class="result">${g.winner==='draw'?'引き分け':g.winner===0?'勝ち！':'負け'}</div>
+    <div class="prompt">対戦終了。学習に使うので、記録をMuseに送ってください（ワンタップ）</div>`
+  +`<button class="btn" id="share">Museに送る（共有）</button>
+    <button class="btn sub" id="mail">メールで送る（宛先入り・記録をコピーして貼り付け）</button>
     <button class="btn sub" id="cp">記録をコピー</button>
-    <button class="btn sub" id="again">もう一戦</button>`+logHtml();
+    <button class="btn sub" id="dl">この対戦の記録をダウンロード（JSON）</button>
+    <button class="btn" id="again">もう一戦（相手ランダム）</button>
+    <button class="btn sub" id="back">デッキ選択に戻る</button>`
+  +aiThoughtHtml()+logHtml();
+ $('#share').onclick=async()=>{
+   const file=new File([recText],'pokepoke-play-'+Date.now()+'.json',{type:'application/json'});
+   try{
+     if(navigator.canShare&&navigator.canShare({files:[file]})){
+       await navigator.share({title:subject,files:[file]});return;}
+     if(navigator.share){await navigator.share({title:subject,text:recText});return;}
+     throw new Error('share unavailable');
+   }catch(e){
+     if(e&&e.name==='AbortError')return;
+     try{await navigator.clipboard.writeText(recText);alert('共有が使えない端末でした。記録をコピーしたので、Museのチャットに貼り付けてください');}
+     catch(_){alert('共有もコピーも使えませんでした。ダウンロードして送ってください');}
+   }};
+ $('#mail').onclick=async()=>{
+   try{await navigator.clipboard.writeText(recText);}catch(_){}
+   location.href='mailto:katotakahiro@muse.ai?subject='+encodeURIComponent(subject)
+     +'&body='+encodeURIComponent('擬似対戦の記録です。コピー済みの記録をこの下に貼り付けて送信してください。\n\n');};
  $('#dl').onclick=()=>download('pokepoke-play-'+Date.now()+'.json',JSON.stringify(rec,null,2));
- $('#cp').onclick=()=>navigator.clipboard.writeText(JSON.stringify(rec)).then(()=>alert('コピーしました'));
- $('#again').onclick=renderSelect;
+ $('#cp').onclick=()=>navigator.clipboard.writeText(recText).then(()=>alert('コピーしました。Museのチャットに貼り付けてください'));
+ $('#again').onclick=startGame;
+ $('#back').onclick=renderSelect;
 }
 function download(name,text){
  const a=document.createElement('a');
