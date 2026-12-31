@@ -579,7 +579,7 @@ function trainerUsable(g,idx,name){
  switch(name){
   case '博士の研究': case 'セレナの選択': return p.deck.length>0;
   // サーチ系は山札に対象がいなくても空打ちできる（山札1枚以上が条件、0枚では不可）。
-  // AIが空打ちを選ばないよう、aiTrainerUseful側では対象がいる時だけ有用と評価する。
+  // AIの空打ちはモノマネケア条件を満たす時だけ有用と評価する（aiEmptySearchCareEval）。
   case 'モンスターボール': case 'カナリィ': case 'シトロン':
   case 'ルチア': case 'ハルカ': return p.deck.length>0;
   case '当たりつきアイス': return !!(p.active&&p.active.dmg>0);
@@ -900,6 +900,63 @@ function oppThreat(g,idx){
    best=Math.max(best,attackDamageCalc(g,1-idx,opp.active,atk));
  return best;
 }
+/* 空打ち（対象なしサーチ）のモノマネケア評価。
+   手札を1枚減らすと、相手のモノマネむすめで引かれる枚数が1枚減る。
+   山札のたねが全部出ていることも相手に知らせずに手札だけ減らせる。
+   相手デッキは公開情報（エネルギー種類・場・トラッシュ）から環境50種を絞り込み、
+   モノマネむすめが残っていそうかを推定する（相手の手札・山札は覗かない）。 */
+const AI_SEARCH_CARDS=['モンスターボール','カナリィ','シトロン','ルチア','ハルカ','そうじゅくエキス','ミクリ'];
+function aiSearchHasTarget(g,idx,a){
+ const p=g.ps[idx],deckHas=f=>p.deck.some(f);
+ switch(a.card){
+  case 'モンスターボール': return deckHas(c=>isBasicPoke(c));
+  case 'カナリィ': return deckHas(c=>isBasicPoke(c)&&hasType(c,'雷'));
+  case 'シトロン': return deckHas(c=>['レアコイル','エレザード','シトロンのリュック'].includes(c));
+  case 'ルチア': return deckHas(c=>isBasicPoke(c)&&card(c).hp<=50);
+  case 'ハルカ': return deckHas(c=>isPoke(c)&&!isFossil(c));
+  case 'そうじゅくエキス': return !!(a.target&&deckHas(c=>isPoke(c)&&hasType(c,'草')&&card(c).evolvesFrom===baseName(a.target.name)));
+  case 'ミクリ': return !!(a.target&&deckHas(c=>isPoke(c)&&hasType(c,'水')&&card(c).evolvesFrom===baseName(a.target.name)));
+  default: return true;
+ }
+}
+function aiOppMonomaneLikelihood(g,idx){
+ const opp=g.ps[1-idx];
+ const discarded=opp.discard.filter(c=>c==='モノマネむすめ').length;
+ if(discarded>=2)return 0;
+ if(!DATA||!DATA.decks||!DATA.decks.length)return 0.5;
+ // 公開情報で見えているカード（場・進化の土台・どうぐ・トラッシュ・自分のスタジアム）
+ const seen={};
+ const addSeen=c=>{if(c)seen[c]=(seen[c]||0)+1;};
+ for(const m of mons(opp)){addSeen(m.name);for(const c of m.stack)addSeen(c);addSeen(m.tool);}
+ for(const c of opp.discard)addSeen(c);
+ if(g.stadium&&g.stadium.owner===1-idx)addSeen(g.stadium.name);
+ const energyKey=a=>[...a].sort().join('/');
+ const consistent=DATA.decks.filter(d=>
+   energyKey(d.energy)===energyKey(opp.energyTypes)&&
+   Object.entries(seen).every(([c,n])=>(d.cards[c]||0)>=n));
+ const pool=consistent.length?consistent:DATA.decks;
+ const remaining=pool.filter(d=>(d.cards['モノマネむすめ']||0)>discarded).length;
+ return remaining/pool.length;
+}
+function aiEmptySearchCareEval(g,idx,a){
+ // 対象がいる通常サーチはここでは扱わない
+ if(!AI_SEARCH_CARDS.includes(a.card)||aiSearchHasTarget(g,idx,a))return null;
+ const p=g.ps[idx],opp=g.ps[1-idx];
+ const isSupport=card(a.card).kind==='サポート';
+ const hand=p.hand.length,diff=hand-opp.hand.length;
+ const likelihood=aiOppMonomaneLikelihood(g,idx);
+ // グッズは機会費用が小さいので手札6枚から。サポートは1ターン1枚の
+ // 機会費用があるので、手札7枚以上かつ相手より3枚以上多い時だけ慎重に。
+ const useful=isSupport
+   ? hand>=7&&diff>=3&&likelihood>0.4
+   : hand>=6&&diff>=2&&likelihood>0.25;
+ if(!useful)return {score:-999,useful:false,
+   reason:'サーチ対象が山札にないので温存（手札'+hand+'枚ではモノマネケアの価値が小さい）'};
+ const score=isSupport?24+Math.min(10,(hand-7)*3+diff)
+                        :34+Math.min(18,(hand-6)*4+diff*2);
+ return {score,useful:true,
+   reason:'モノマネケアで手札を減らす（空打ち、手札'+hand+'枚→'+(hand-1)+'枚）'};
+}
 // 効果が発揮されないトレーナーズは使わない（手札の浪費防止）
 function aiTrainerUseful(g,idx,a){
  const p=g.ps[idx],opp=g.ps[1-idx],name=a.card;
@@ -1174,9 +1231,13 @@ function aiEvaluate(g,idx,a){
   case 'trainer':{
    if(a.card==='ふしぎなアメ'){ev=aiEvolveEval(g,idx,a.target.mon,a.target.card,true);break;}
    if(a.card==='そうじゅくエキス'||a.card==='ミクリ'){
+     const care=aiEmptySearchCareEval(g,idx,a);
+     if(care){ev=care;break;}
      const evo=p.deck.find(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.target.name));
      ev=evo?aiEvolveEval(g,idx,a.target,evo,false):{score:-999,useful:false,reason:'進化先が山札にない'};
      break;}
+   const care=aiEmptySearchCareEval(g,idx,a);
+   if(care){ev=care;break;}
    const useful=aiTrainerUseful(g,idx,a);
    ev={score:useful?(AI_TRAINER_SCORE[a.card]||110):-999,useful,
      reason:useful?'採用目的に合う局面':'効果が発揮されないので温存（無条件では使わない）'};break;}
@@ -1310,4 +1371,4 @@ function aiPlayTurn(g,idx){
  }
  if(!g.pending)runPendingContinuations(g);
 }
-if(typeof module!=='undefined')module.exports={setData,setRng,newGame,aiSetup,humanSetup,startTurn,endTurn,legalActions,applyAction,aiPlayTurn,aiChoose,aiExplain,aiEvaluate,aiFeatureKey,AI_BIAS,stateSummary,hpLeft,maxHp,card,mons,checkKO,attackDamageCalc,attackScore,dealDamage,addCond,canEvolve,trainerUsable,evolveMon,switchActive,runPendingContinuations,energyNeedScore,newMon,hasType};
+if(typeof module!=='undefined')module.exports={setData,setRng,newGame,aiSetup,humanSetup,startTurn,endTurn,legalActions,applyAction,aiPlayTurn,aiChoose,aiExplain,aiEvaluate,aiFeatureKey,AI_BIAS,stateSummary,hpLeft,maxHp,card,mons,checkKO,attackDamageCalc,attackScore,dealDamage,addCond,canEvolve,trainerUsable,evolveMon,switchActive,runPendingContinuations,energyNeedScore,newMon,hasType,aiEmptySearchCareEval,aiOppMonomaneLikelihood,aiSearchHasTarget};
