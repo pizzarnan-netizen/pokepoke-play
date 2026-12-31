@@ -561,8 +561,8 @@ function trainerTargets(g,idx,name){
   case 'ポケモンセンターのお姉さん': return mons(p).filter(m=>m.dmg>0||m.cond.length);
   case 'イリマ': return mons(p).filter(m=>hasType(m,'無色')&&m.dmg>0);
   case 'フトゥー博士': return mons(p).filter(m=>FUTURE.includes(baseName(m.name)));
-  case 'そうじゅくエキス': return mons(p).filter(m=>hasType(m,'草')&&canEvolve(g,idx,m)&&p.deck.some(c=>isPoke(c)&&hasType(c,'草')&&card(c).evolvesFrom===baseName(m.name)));
-  case 'ミクリ': return mons(p).filter(m=>hasType(m,'水')&&maxHp(g,idx,m)<=50&&p.deck.some(c=>isPoke(c)&&hasType(c,'水')&&card(c).evolvesFrom===baseName(m.name)));
+  case 'そうじゅくエキス': return mons(p).filter(m=>hasType(m,'草')&&canEvolve(g,idx,m));
+  case 'ミクリ': return mons(p).filter(m=>hasType(m,'水')&&maxHp(g,idx,m)<=50);
   case 'フィールドブロアー': {const list=mons(p).concat(mons(opp)).filter(m=>m.tool);if(g.stadium)list.push('stadium');return list;}
   case 'チリ': return mons(p).filter(m=>['ナマズン','パルデアドオー'].includes(baseName(m.name)));
   case 'ミツル': return mons(p).filter(m=>card(m.name).stage==='2進化');
@@ -578,11 +578,10 @@ function trainerUsable(g,idx,name){
  const deckHas=f=>p.deck.some(f);
  switch(name){
   case '博士の研究': case 'セレナの選択': return p.deck.length>0;
-  case 'モンスターボール': return deckHas(c=>isBasicPoke(c));
-  case 'カナリィ': return deckHas(c=>isBasicPoke(c)&&hasType(c,'雷'));
-  case 'シトロン': return deckHas(c=>['レアコイル','エレザード','シトロンのリュック'].includes(c));
-  case 'ルチア': return deckHas(c=>isBasicPoke(c)&&card(c).hp<=50);
-  case 'ハルカ': return deckHas(c=>isPoke(c)&&!isFossil(c));
+  // サーチ系は山札に対象がいなくても空打ちできる（山札1枚以上が条件、0枚では不可）。
+  // AIが空打ちを選ばないよう、aiTrainerUseful側では対象がいる時だけ有用と評価する。
+  case 'モンスターボール': case 'カナリィ': case 'シトロン':
+  case 'ルチア': case 'ハルカ': return p.deck.length>0;
   case '当たりつきアイス': return !!(p.active&&p.active.dmg>0);
   case 'フレイムパッチ': return !!(p.active&&hasType(p.active,'炎')&&p.discardEnergy.includes('炎'));
   case 'ぎんいろのはね': return !!(p.active&&baseName(p.active.name)==='ルギアex'&&p.discardEnergy.includes('水'));
