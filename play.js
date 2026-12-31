@@ -6,12 +6,59 @@ function seededRng(){rngState=(rngState+0x6D2B79F5)>>>0;let t=rngState;t=Math.im
 setRng(seededRng);
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json?v=6').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
+fetch('data/play-data.json?v=6').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
 
+/* 相手デッキは使用率トップ20からランダム。
+   デッキ検索サイトの集計データ（6時間ごと更新）から現在の環境の
+   使用率上位を取り、対戦可能なデッキに一致する上位20種を使う。
+   取得できない時は下記の固定リスト（2026-12-31時点、銀海の伝説C2）を使う。 */
+const OPP_TOP20_FALLBACK=['ミライドンex＆ジバコイル','サザンドラ＆メガアブソルex','メガリザードンYex＆エンテイex',
+ 'メガミュウツーXex＆メガディアンシーex','スイクンex＆カメックス','エンテイex＆リザードン',
+ 'メガチルタリス（加藤さん）','デデンネex＆イエッサンex','メガディアンシーex＆メレシー',
+ 'メガチルタリスex＆ポットデス','メガルカリオex＆ルカリオ','メガチルタリスex＆エーフィ',
+ 'フーパex＆メガアブソルex','フーパex＆メガヤミラミex','ピジョット＆ラムパルド',
+ 'ピカチュウex＆パーモット','ジバコイルex＆ジバコイル','ルギアex＆ポッチャマex',
+ 'サザンドラ＆メガヤミラミex','メガジュカインex＆ゲッコウガ'];
+let oppPoolNames=OPP_TOP20_FALLBACK.slice();
+let oppPoolLabel='使用率トップ20（2026-12-31時点）';
+function mapUsageDeck(x){
+ const parts=(x.nameJp||'').split('+');
+ const face=(x.face||[]).map(c=>c.nameJp);
+ let best=null;
+ for(const d of DATA.decks){
+  if(parts.length===1){
+   if(!(d.name.startsWith(parts[0])&&d.name.includes('単体')))continue;
+  }else if(!parts.every(part=>d.cards[part]))continue;
+  const score=face.filter(f=>d.cards[f]).length*2+parts.filter(part=>d.name.includes(part)).length;
+  if(!best||score>best.score)best={score,name:d.name};
+ }
+ return best?best.name:null;
+}
+async function loadOppPool(){
+ try{
+  const base='https://pizzarnan-netizen.github.io/pokepoke-deck-search/data/';
+  const idx=await (await fetch(base+'index.json')).json();
+  const cur=(idx.environments||[]).find(e=>e.current&&e.available);
+  if(!cur)return;
+  const env=await (await fetch(base+'env-'+cur.key+'.json')).json();
+  const pool=[];
+  for(const x of [...(env.decks||[])].sort((a,b)=>(b.count||0)-(a.count||0))){
+   const name=mapUsageDeck(x);
+   if(name&&!pool.includes(name))pool.push(name);
+   if(pool.length>=20)break;
+  }
+  if(pool.length===20){
+   oppPoolNames=pool;
+   oppPoolLabel='使用率トップ20（'+(env.label||cur.label)+'・データ更新に追随）';
+   if(!g)renderSelect();
+  }
+ }catch(e){/* 固定リストのまま */}
+}
 let myDeckIdx=9;
 function startGame(){
  const my=DATA.decks[myDeckIdx];
- const opp=DATA.decks[Math.floor(Math.random()*DATA.decks.length)]; // 相手は環境50種からランダム
+ const pool=oppPoolNames.map(n=>DATA.decks.find(d=>d.name===n)).filter(Boolean);
+ const opp=pool[Math.floor(Math.random()*pool.length)]; // 相手は使用率トップ20からランダム
  undoStack=[];oppEvents=[];oppEventsPending=false;
  g=newGame(my,opp,Math.random()<0.5);
  aiSetup(g,1);setupSel={activeIdx:null,benchIdx:[]};renderSetup();
@@ -20,10 +67,11 @@ function renderSelect(){
  const opts=DATA.decks.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
  $('#main').innerHTML=`
  <label>自分のデッキ</label><select id="myDeck">${opts}</select>
- <div style="font-size:13px;color:#bbb;margin:2px 0 8px">相手のデッキ：環境${DATA.decks.length}種からランダム（開始時に分かるのはエネルギー種類だけ）</div>
+ <div style="font-size:13px;color:#bbb;margin:2px 0 8px">相手のデッキ：${esc(oppPoolLabel)}からランダム（開始時に分かるのはエネルギー種類だけ）</div>
  <button class="btn" id="start">対戦開始（相手・先攻後攻ランダム）</button>
  <button class="btn sub" id="dlAll">保存済みの記録をダウンロード</button>`;
  $('#myDeck').value=myDeckIdx;
+ $('#myDeck').onchange=()=>{myDeckIdx=+$('#myDeck').value;};
  $('#start').onclick=()=>{myDeckIdx=+$('#myDeck').value;startGame();};
  $('#dlAll').onclick=()=>download('pokepoke-play-records.json',localStorage.getItem('playRecords')||'[]');
 }
@@ -156,7 +204,7 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:15,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:16,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
