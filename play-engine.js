@@ -169,6 +169,7 @@ function dealDamage(g,owner,mon,amount,opts){
  if(amt>0&&opts.attack&&hpLeft(g,owner,mon)-amt<=0)
    mon._koByAttack={attacker:opts.attacker,from:opts.from};
  mon.dmg+=amt;
+ if(amt>0)log(g,mon.name+' に '+amt+'ダメージ（残りHP '+Math.max(0,hpLeft(g,owner,mon))+'）');
  if(opts.attack&&amt>0){
   if(mon.tool==='ゴツゴツメット'&&g.ps[owner].active===mon&&opts.attacker&&g.ps[1-owner].active===opts.attacker)
     dealDamage(g,1-owner,opts.attacker,20,{ability:true});
@@ -185,7 +186,7 @@ function addCond(g,owner,mon,cond){if(mon.name==='ザングース')return;
  // ねむり・マヒ・こんらんはどれか1つだけ（後から受けたもので上書き）
  if(['ねむり','マヒ','こんらん'].includes(cond))
    mon.cond=mon.cond.filter(c=>!['ねむり','マヒ','こんらん'].includes(c));
- if(!mon.cond.includes(cond))mon.cond.push(cond);}
+ if(!mon.cond.includes(cond)){mon.cond.push(cond);log(g,mon.name+' は '+cond+' になった');}}
 // raw=true: 実行用（コインを実際に振り、追加/弱点はdealDamage側で付ける）
 // raw=false: 評価・表示用（コインは期待値、追加/弱点込みで対象への見込みダメージ）
 function attackDamageCalc(g,idx,mon,atk,target,raw){
@@ -490,9 +491,9 @@ function useTrainer(g,idx,name,target){
   case 'シトロンのリュック': p.flags.backpack=true;break;
   case '若手調査員': p.flags.youngster=true;break;
   case 'スピーダー': p.flags.speeder=true;break;
-  case 'エリカ': if(target)target.dmg=Math.max(0,target.dmg-50);break;
-  case 'リーリエ': if(target)target.dmg=Math.max(0,target.dmg-60);break;
-  case 'ポケモンセンターのお姉さん': if(target){target.dmg=Math.max(0,target.dmg-30);target.cond=[];}break;
+  case 'エリカ': if(target){const h=Math.min(50,target.dmg);target.dmg-=h;log(g,target.name+' のHPを '+h+' 回復した');}break;
+  case 'リーリエ': if(target){const h=Math.min(60,target.dmg);target.dmg-=h;log(g,target.name+' のHPを '+h+' 回復した');}break;
+  case 'ポケモンセンターのお姉さん': if(target){const h=Math.min(30,target.dmg);target.dmg-=h;target.cond=[];log(g,target.name+' のHPを '+h+' 回復し、特殊状態が治った');}break;
   case '当たりつきアイス': {const healed=p.active&&p.active.dmg>0;
     if(healed)p.active.dmg=Math.max(0,p.active.dmg-20);
     // 実際に回復した場合のみコインを投げる
@@ -603,7 +604,7 @@ function useAbility(g,idx,mon,target){
  switch(mon.name){
   case 'ゲッコウガ': if(target)dealDamage(g,1-idx,target,20,{ability:true,from:idx});break;
   case 'モルフォン': for(const t of mons(opp).slice())if(t.dmg>0)dealDamage(g,1-idx,t,10,{ability:true,from:idx});break;
-  case 'イエッサンex': if(p.active)p.active.dmg=Math.max(0,p.active.dmg-20);break;
+  case 'イエッサンex': if(p.active&&p.active.dmg>0){const h=Math.min(20,p.active.dmg);p.active.dmg-=h;log(g,p.active.name+' のHPを '+h+' 回復した');}break;
   case 'ピジョット': draw(g,p,1);break;
   case 'カメックス': mon.energy.push('水');break;
   case 'レアコイル': mon.energy.push('雷');break;

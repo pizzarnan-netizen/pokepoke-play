@@ -1,5 +1,9 @@
 'use strict';
 let PDATA=null,g=null,setupSel={activeIdx:null,benchIdx:[]};
+let undoStack=[],oppEvents=[],oppEventsPending=false;
+let rngState=(Math.random()*4294967296)>>>0;
+function seededRng(){rngState=(rngState+0x6D2B79F5)>>>0;let t=rngState;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296;}
+setRng(seededRng);
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 fetch('data/play-data.json?v=6').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();});
@@ -8,6 +12,7 @@ let myDeckIdx=9;
 function startGame(){
  const my=DATA.decks[myDeckIdx];
  const opp=DATA.decks[Math.floor(Math.random()*DATA.decks.length)]; // 相手は環境50種からランダム
+ undoStack=[];oppEvents=[];oppEventsPending=false;
  g=newGame(my,opp,Math.random()<0.5);
  aiSetup(g,1);setupSel={activeIdx:null,benchIdx:[]};renderSetup();
 }
@@ -39,7 +44,7 @@ function sideHtml(idx,revealOpp){
    :revealOpp?`相手：${esc(p.deckName)}（${esc(oppEnergyLabel())}）`
    :`相手：${esc(oppEnergyLabel())}`;
  return `<div class="side ${idx===0?'me':''}">
- <div class="side-head"><span>${head}</span>
+ <div class="side-head"><span><span class="order-badge">${idx===g.first?'先攻':'後攻'}</span> ${head}</span>
  <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0&&g.current===0&&!(g.turn===0&&g.first===0)?' / エネルギー: '+p.zone+'（次: '+p.nextZone+'）':''}</span></div>
  <div class="row">${monHtml(p.active,idx,'active')}</div>
  <div class="row">${[0,1,2].map(i=>monHtml(p.bench[i],idx)).join('')}</div></div>`;
@@ -52,9 +57,37 @@ function boardHtml(revealOpp){
  return sideHtml(1,revealOpp)+(g.stadium?`<div style="text-align:center;font-size:12px;color:#bbb">スタジアム: ${esc(g.stadium.name)}</div>`:'')
   +sideHtml(0)+handHtml();
 }
+function firstBannerHtml(){
+ if(g.turn>1)return '';
+ const meFirst=g.first===0;
+ return `<div class="first-banner">${meFirst?'あなたが先攻です':'あなたが後攻です'}<span>${meFirst?'先攻1ターン目はドローとエネルギー付けがありません':'相手が先に動きます。あなたの最初の番からエネルギー付けができます'}</span></div>`;
+}
+function filterOppLog(lines){return lines.filter(x=>!/^--- .*の番/.test(x));}
+function oppEventsHtml(){
+ if(!oppEvents.length)return '';
+ return `<div class="opp-events"><div class="opp-events-title">相手の番に起こったこと</div><ol>${oppEvents.map(x=>`<li>${esc(x)}</li>`).join('')}</ol></div>`;
+}
+function cloneGame(){return JSON.parse(JSON.stringify(g,(k,v)=>typeof v==='function'?undefined:v));}
+function pushUndo(label){
+ undoStack.push({g:cloneGame(),rngState,oppEvents:oppEvents.slice(),oppEventsPending,label});
+ if(undoStack.length>100)undoStack.shift();
+}
+function undoButtonHtml(){
+ return `<button id="undo" ${undoStack.length?'':'disabled'}>↩ 一手戻る${undoStack.length?'（'+esc(undoStack[undoStack.length-1].label)+'）':''}</button>`;
+}
+function doUndo(){
+ const s=undoStack.pop();if(!s)return;
+ g=s.g;rngState=s.rngState;oppEvents=s.oppEvents;oppEventsPending=s.oppEventsPending;
+ g.pending=null;delete g._afterPending;delete g._endAfterPending;delete g._nextTurn;
+ g.winner=null;g._saved=false;
+ // 戻した手以降の記録は除き、戻した事実だけ残す（学習データの整合性）
+ g.record.push({type:'undo',turn:g.turn,undone:s.label});
+ g.log.push('一手戻した（'+s.label+'）');
+ advance();
+}
 function renderSetup(){
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>isBasicPoke(x.c));
- $('#main').innerHTML=`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。${g.first===0?'あなたが先攻':'相手が先攻'}。バトル場に出すポケモンを選んでください</div>
+ $('#main').innerHTML=firstBannerHtml()+`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。バトル場に出すポケモンを選んでください</div>
  ${handHtml()}
  <div class="actions">${basics.map(x=>`<button data-active="${x.i}">${esc(x.c)} をバトル場へ</button>`).join('')}</div>`;
  document.querySelectorAll('[data-active]').forEach(b=>b.onclick=()=>{
@@ -63,7 +96,7 @@ function renderSetup(){
 function renderSetupBench(){
  const activeName=g.ps[0].hand[setupSel.activeIdx];
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>x.i!==setupSel.activeIdx&&isBasicPoke(x.c));
- $('#main').innerHTML=`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
+ $('#main').innerHTML=firstBannerHtml()+`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
  <div class="actions">${basics.map(x=>`<button data-bench="${x.i}" ${setupSel.benchIdx.includes(x.i)?'style="background:#ffd94d;color:#111"':''}>${esc(x.c)}</button>`).join('')}</div>
  <button class="btn" id="go">この配置で開始</button>`;
  document.querySelectorAll('[data-bench]').forEach(b=>b.onclick=()=>{
@@ -82,26 +115,32 @@ function recordAction(action,legal){
 function advance(){
  if(g.winner!==null)return renderResult();
  if(g.pending&&g.pending.player===0)return renderPending();
- if(g.current===1){aiPlayTurn(g,1);return advance();}
+ if(g.current===1){const logStart=g.log.length;aiPlayTurn(g,1);
+   oppEvents=filterOppLog(g.log.slice(logStart));oppEventsPending=!!g.pending;return advance();}
  renderMain();
 }
 function renderPending(){
- $('#main').innerHTML=boardHtml()+`<div class="prompt">${esc(g.pending.prompt)}</div>
- <div class="actions">${g.pending.options.map((o,i)=>`<button data-i="${i}">${esc(o.label)}</button>`).join('')}</div>`+logHtml();
+ $('#main').innerHTML=firstBannerHtml()+boardHtml()+oppEventsHtml()+`<div class="prompt">${esc(g.pending.prompt)}</div>
+ <div class="actions">${g.pending.options.map((o,i)=>`<button data-i="${i}">${esc(o.label)}</button>`).join('')}</div>
+ <div class="actions">${undoButtonHtml()}</div>`+logHtml();
+ const undoBtn=$('#undo');if(undoBtn)undoBtn.onclick=doUndo;
  document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{
    const o=g.pending.options[+b.dataset.i];
+   const logStart=g.log.length;
    g.record.push({turn:g.turn,state:stateSummary(g,0),legal:g.pending.options.map(x=>x.label),chosen:o.label,pending:g.pending.kind});
    g.pending=null;o.apply();checkKO(g);
    runPendingContinuations(g);
+   if(oppEventsPending){oppEvents=oppEvents.concat(filterOppLog(g.log.slice(logStart)));oppEventsPending=!!g.pending;}
    advance();});
 }
 function renderMain(){
  const actions=legalActions(g,0);
- $('#main').innerHTML=boardHtml()
+ $('#main').innerHTML=firstBannerHtml()+boardHtml()+oppEventsHtml()
   +`<div class="actions">${actions.map((a,i)=>`<button data-i="${i}" class="${a.type==='attack'?'atk':a.type==='end'?'end':''}">${esc(a.label)}</button>`).join('')}</div>`
-  +`<button class="btn sub" id="surrender">投了</button>`+aiThoughtHtml()+logHtml();
+  +`<div class="actions">${undoButtonHtml()}<button id="surrender">投了</button></div>`+aiThoughtHtml()+logHtml();
  document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{
-   const a=actions[+b.dataset.i];recordAction(a,actions);applyAction(g,0,a);advance();});
+   const a=actions[+b.dataset.i];pushUndo(a.label);recordAction(a,actions);applyAction(g,0,a);advance();});
+ $('#undo').onclick=doUndo;
  $('#surrender').onclick=()=>{g.winner=1;g.record.push({type:'surrender'});renderResult();};
 }
 
@@ -111,20 +150,20 @@ function aiThoughtHtml(){
   const cands=t.candidates.slice(0,5).map(c=>
    `<div class="cand${c.chosen?' chosen':''}">${c.chosen?'▶':'・'} ${esc(c.publicLabel)} <span class="score">評価${c.score}</span>${c.reason?`<span class="why">${esc(c.reason)}</span>`:''}</div>`).join('');
   return `<div class="thought">${cands}</div>`;}).join('');
- return `<details class="ai-think" open><summary>AIの考え（直近の相手の番）</summary>
+ return `<details class="ai-think" open><summary>AIの考え（候補手と評価）</summary>
  <div class="ai-note">▶が選んだ手。評価は種類内の比較が中心で、選択は「特性→進化→ベンチ→トレーナーズ→エネルギー→にげる→ワザ」の優先順。選ばれなかった手札のカード名は伏せています。</div>
  ${rows}</details>`;
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:12,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:13,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
   localStorage.setItem('playRecords',JSON.stringify(all));}
  const recText=JSON.stringify(rec);
  const subject='ポケポケ擬似対戦の記録 '+rec.myDeck+' vs '+rec.oppDeck;
- $('#main').innerHTML=boardHtml(true)
+ $('#main').innerHTML=boardHtml(true)+oppEventsHtml()
   +`<div class="result">${g.winner==='draw'?'引き分け':g.winner===0?'勝ち！':'負け'}</div>
     <div class="prompt">相手のデッキは「${esc(g.ps[1].deckName)}」でした。対戦終了。学習に使うので、記録をMuseに送ってください（ワンタップ）</div>`
   +`<button class="btn" id="share">Museに送る（共有）</button>
