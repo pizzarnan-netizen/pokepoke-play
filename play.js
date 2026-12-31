@@ -15,7 +15,7 @@ function renderSelect(){
  const opts=DATA.decks.map((d,i)=>`<option value="${i}">${esc(d.name)}</option>`).join('');
  $('#main').innerHTML=`
  <label>自分のデッキ</label><select id="myDeck">${opts}</select>
- <div style="font-size:13px;color:#bbb;margin:2px 0 8px">相手のデッキ：環境${DATA.decks.length}種からランダム（対戦開始時に表示）</div>
+ <div style="font-size:13px;color:#bbb;margin:2px 0 8px">相手のデッキ：環境${DATA.decks.length}種からランダム（開始時に分かるのはエネルギー種類だけ）</div>
  <button class="btn" id="start">対戦開始（相手・先攻後攻ランダム）</button>
  <button class="btn sub" id="dlAll">保存済みの記録をダウンロード</button>`;
  $('#myDeck').value=myDeckIdx;
@@ -32,10 +32,14 @@ function monHtml(mon,owner,cls){
  ${mon.cond.length?`<div class="cond">${mon.cond.join('・')}</div>`:''}
  ${mon.tool?`<div>${esc(mon.tool)}</div>`:''}</div>`;
 }
-function sideHtml(idx){
+function oppEnergyLabel(){return g.ps[1].energyTypes.join('・')+'エネルギー';}
+function sideHtml(idx,revealOpp){
  const p=g.ps[idx];
+ const head=idx===0?`あなた：${esc(p.deckName)}`
+   :revealOpp?`相手：${esc(p.deckName)}（${esc(oppEnergyLabel())}）`
+   :`相手：${esc(oppEnergyLabel())}`;
  return `<div class="side ${idx===0?'me':''}">
- <div class="side-head"><span>${idx===0?'あなた':'相手'}：${esc(p.deckName)}</span>
+ <div class="side-head"><span>${head}</span>
  <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0&&g.current===0&&!(g.turn===0&&g.first===0)?' / エネルギー: '+p.zone+'（次: '+p.nextZone+'）':''}</span></div>
  <div class="row">${monHtml(p.active,idx,'active')}</div>
  <div class="row">${[0,1,2].map(i=>monHtml(p.bench[i],idx)).join('')}</div></div>`;
@@ -44,13 +48,13 @@ function handHtml(){
  return `<div class="hand">${g.ps[0].hand.map(c=>{const card=DATA.cards[c];
   return `<div class="mon">${card.image?`<img src="${card.image}" alt="${esc(c)}">`:`<div class="tile">${esc(c)}</div>`}<div>${esc(c)}</div></div>`;}).join('')}</div>`;
 }
-function boardHtml(){
- return sideHtml(1)+(g.stadium?`<div style="text-align:center;font-size:12px;color:#bbb">スタジアム: ${esc(g.stadium.name)}</div>`:'')
+function boardHtml(revealOpp){
+ return sideHtml(1,revealOpp)+(g.stadium?`<div style="text-align:center;font-size:12px;color:#bbb">スタジアム: ${esc(g.stadium.name)}</div>`:'')
   +sideHtml(0)+handHtml();
 }
 function renderSetup(){
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>isBasicPoke(x.c));
- $('#main').innerHTML=`<div class="prompt">相手は「${esc(g.ps[1].deckName)}」。${g.first===0?'あなたが先攻':'相手が先攻'}。バトル場に出すポケモンを選んでください</div>
+ $('#main').innerHTML=`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。${g.first===0?'あなたが先攻':'相手が先攻'}。バトル場に出すポケモンを選んでください</div>
  ${handHtml()}
  <div class="actions">${basics.map(x=>`<button data-active="${x.i}">${esc(x.c)} をバトル場へ</button>`).join('')}</div>`;
  document.querySelectorAll('[data-active]').forEach(b=>b.onclick=()=>{
@@ -59,7 +63,7 @@ function renderSetup(){
 function renderSetupBench(){
  const activeName=g.ps[0].hand[setupSel.activeIdx];
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>x.i!==setupSel.activeIdx&&isBasicPoke(x.c));
- $('#main').innerHTML=`<div class="prompt">バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
+ $('#main').innerHTML=`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
  <div class="actions">${basics.map(x=>`<button data-bench="${x.i}" ${setupSel.benchIdx.includes(x.i)?'style="background:#ffd94d;color:#111"':''}>${esc(x.c)}</button>`).join('')}</div>
  <button class="btn" id="go">この配置で開始</button>`;
  document.querySelectorAll('[data-bench]').forEach(b=>b.onclick=()=>{
@@ -113,16 +117,16 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:10,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:11,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
   localStorage.setItem('playRecords',JSON.stringify(all));}
  const recText=JSON.stringify(rec);
  const subject='ポケポケ擬似対戦の記録 '+rec.myDeck+' vs '+rec.oppDeck;
- $('#main').innerHTML=boardHtml()
+ $('#main').innerHTML=boardHtml(true)
   +`<div class="result">${g.winner==='draw'?'引き分け':g.winner===0?'勝ち！':'負け'}</div>
-    <div class="prompt">対戦終了。学習に使うので、記録をMuseに送ってください（ワンタップ）</div>`
+    <div class="prompt">相手のデッキは「${esc(g.ps[1].deckName)}」でした。対戦終了。学習に使うので、記録をMuseに送ってください（ワンタップ）</div>`
   +`<button class="btn" id="share">Museに送る（共有）</button>
     <button class="btn sub" id="mail">メールで送る（宛先入り・記録をコピーして貼り付け）</button>
     <button class="btn sub" id="cp">記録をコピー</button>

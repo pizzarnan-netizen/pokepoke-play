@@ -933,6 +933,44 @@ function aiTrainerUseful(g,idx,a){
     const t=a.target;if(!t)return false;
     return hpLeft(g,idx,t)<=60&&t.dmg>=40&&(p.active!==t||p.bench.length>0);}
   case 'フィールドブロアー': return a.target==='stadium'?(!!g.stadium&&g.stadium.owner!==idx):!!(a.target&&mons(opp).includes(a.target)&&a.target.tool);
+  // 条件付きサポート・グッズ: aiChooseの選択条件と一致させる。
+  // 条件を満たす時だけ「採用目的に合う」と評価し、エネルギー付け・ワザより前に使う。
+  // 満たさない時は温存（無条件使用はしない）。
+  case 'アカギ': case 'グリーンの挑発':
+    return !!(p.active&&a.target&&a.target.name&&card(p.active.name).attacks.some(atk=>
+      canPay(p.active,atk.cost)&&attackDamageCalc(g,idx,p.active,atk,a.target)>=hpLeft(g,1-idx,a.target)));
+  case 'エリカ': case 'リーリエ': case 'ポケモンセンターのお姉さん': {
+    if(!a.target)return false;
+    const amount={'エリカ':50,'リーリエ':60,'ポケモンセンターのお姉さん':30}[name];
+    const threat=oppThreat(g,idx);
+    return a.target.dmg>=30||
+      (hpLeft(g,idx,a.target)<=threat&&hpLeft(g,idx,a.target)+amount>threat)||
+      (name==='ポケモンセンターのお姉さん'&&a.target.cond.length>0);}
+  case 'サカキ': case 'コルニ': case 'カンナ': case 'シトロンのリュック': {
+    if(!p.active||!opp.active)return false;
+    const bonus={'サカキ':10,'コルニ':30,'カンナ':30,'シトロンのリュック':20}[name];
+    const ok=name==='サカキ'||(name==='コルニ'&&hasType(p.active,'闘')&&isEx(opp.active.name))||
+      (name==='カンナ'&&['ジュゴン','パルシェン','ラプラス'].includes(baseName(p.active.name)))||
+      (name==='シトロンのリュック'&&['レアコイル','エレザード'].includes(baseName(p.active.name)));
+    if(!ok)return false;
+    const bestAtk=Math.max(0,...card(p.active.name).attacks.filter(atk=>canPay(p.active,atk.cost))
+      .map(atk=>attackDamageCalc(g,idx,p.active,atk)));
+    return bestAtk>0&&bestAtk<hpLeft(g,1-idx,opp.active)&&bestAtk+bonus>=hpLeft(g,1-idx,opp.active);}
+  case 'ナツメ': case 'むしよけスプレー': {
+    if(!p.active||!opp.active||!opp.bench.length)return false;
+    if(bestAttackScore(g,idx,p.active)>=1000)return false;
+    const oppScore=bestAttackScore(g,1-idx,opp.active);
+    const benchBest=Math.max(...opp.bench.map(m=>bestAttackScore(g,1-idx,m)));
+    return oppScore>40&&benchBest<oppScore-30;}
+  case 'スピーダー': {
+    if(!p.active||!p.bench.length||p.retreated||p.active.cantRetreat)return false;
+    if(p.active.cond.includes('ねむり')||p.active.cond.includes('マヒ'))return false;
+    if(p.active.name==='リーシャン')return false;
+    const cost=retreatCost(g,idx,p.active);
+    const activeScore=bestAttackScore(g,idx,p.active);
+    const benchBest=Math.max(...p.bench.map(m=>bestAttackScore(g,idx,m)));
+    return benchBest>activeScore+30&&activeScore<1000&&
+      (activeScore<50||hpLeft(g,idx,p.active)<=30)&&p.active.energy.length===cost-1&&cost>0;}
   default: return true;
  }
 }
