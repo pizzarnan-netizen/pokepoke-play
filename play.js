@@ -117,7 +117,7 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:11,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:12,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);

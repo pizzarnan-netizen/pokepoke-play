@@ -1051,185 +1051,210 @@ function aiStadiumUseful(g,idx,a){
  if(g.stadium&&g.stadium.owner!==idx)own+=18;
  return own>=18;
 }
+/* AI判断: 候補手を統一評価し、評価の高い順に選ぶ。
+   選択(aiChoose)と候補表示(aiCandidate/aiExplain)は同じ aiEvaluate を使うので一致する。
+   順序制約: ワザ・番終了は最後（他に有用な手があれば先に使う）。
+   例外（順序に意味があるもの）:
+   - ドロー系サポートは、手札が少ない／逃げ先が弱い時ににげるより先に打って判断し直す
+   - 逃げ先にエネルギーを付けるとワザが撃てるようになる時は付けを先にする
+   - リーシャンをベンチに出してから逃げる先にする
+   学習バイアス: 勝敗クレジット学習で育てた値を評価に加算する（g.bias[idx] があればそちら）。 */
+const AI_BIAS={};
+function aiFeatureKey(g,idx,a){
+ switch(a.type){
+  case 'attack': return 'attack:'+a.atk.name;
+  case 'ability': return 'ability:'+a.mon.name;
+  case 'evolve': return 'evolve:'+a.card;
+  case 'bench': return 'bench:'+a.card;
+  case 'trainer': return a.card==='ふしぎなアメ'?'candy:'+a.target.card:'trainer:'+a.card;
+  case 'tool': return 'tool:'+a.card;
+  case 'stadium': return 'stadium:'+a.card;
+  case 'stadiumEffect': return 'stadiumEffect:'+(g.stadium?g.stadium.name:'');
+  case 'attach': return 'attach:'+(g.ps[idx].active===a.mon?'active':'bench');
+  case 'retreat': return 'retreat';
+  default: return a.type;
+ }
+}
+function aiBias(g,idx,a){
+ const table=(g.bias&&g.bias[idx])||AI_BIAS;
+ const v=table[aiFeatureKey(g,idx,a)]||0;
+ return Math.max(-30,Math.min(30,v));
+}
+function aiPrepare(g,idx,actions){
+ // ミライドンex/コライドンexの特性使用可否を先に決める（評価・表示で共通）
+ const p=g.ps[idx],threat=oppThreat(g,idx);
+ for(const a of actions)if(a.type==='bench'&&(a.card==='ミライドンex'||a.card==='コライドンex')){
+   const totalEnergy=mons(p).reduce((s,m)=>s+m.energy.length,0);
+   const activeScore=p.active?bestAttackScore(g,idx,p.active):-999;
+   a.useAbility=!!(p.active&&(hpLeft(g,idx,p.active)<=40||
+     p.active.cond.includes('ねむり')||p.active.cond.includes('マヒ')||
+     (totalEnergy>=3&&activeScore<=0)));
+ }
+}
+function aiEvolveEval(g,idx,mon,evoName,isCandy){
+ const p=g.ps[idx],threat=oppThreat(g,idx);
+ const nowScore=p.active===mon?bestAttackScore(g,idx,mon):-999;
+ const evoMon=Object.assign({},mon,{name:evoName});
+ const evoScore=p.active===mon?bestAttackScore(g,idx,evoMon):-999;
+ // 今のワザで倒せるのに進化すると撃てなくなる場合は遅らせる
+ if(p.active===mon&&nowScore>=1000&&evoScore<=0&&hpLeft(g,idx,mon)>30)
+   return {score:40,useful:false,reason:'今のワザで倒せるので進化を遅らせる'};
+ // 進化しても相手の打点で倒され、ポイントが増えるだけの場合は遅らせる
+ const evoHpLeft=card(evoName).hp-mon.dmg+(mon.tool==='大きなマント'?20:0);
+ if(p.active===mon&&(card(evoName).points||1)>(card(mon.name).points||1)&&
+    threat>=evoHpLeft&&evoScore<1000)
+   return {score:40,useful:false,reason:'進化しても倒されてポイントを献上するので遅らせる'};
+ let score=195+(card(evoName).hp-card(mon.name).hp)/5+(isCandy?10:0);
+ if(p.active===mon)score+=Math.max(-30,Math.min(60,(Math.max(evoScore,0)-Math.max(nowScore,0))*0.3));
+ if(mon.cond.length)score+=25; // 進化で特殊状態が治る
+ return {score:Math.min(260,score),useful:true,
+   reason:(isCandy?'ふしぎなアメで':'')+'進化して打点とHPを上げる'};
+}
+function aiRetreatEval(g,idx,a){
+ const p=g.ps[idx];
+ if(!p.active)return {score:-999,useful:false,reason:''};
+ const curRaw=bestAttackScore(g,idx,p.active);
+ const cur=Math.max(curRaw,0),nxt=Math.max(bestAttackScore(g,idx,a.target),0);
+ const threat=oppThreat(g,idx),hp=hpLeft(g,idx,p.active);
+ const activePts=card(p.active.name).points||1;
+ if(p.active.name==='リーシャン'){
+   // リーシャンは基本前に残す。勝機（ベンチで大きく殴れる）がある時だけにげる
+   const win=nxt>=90&&cur<50;
+   return {score:win?175+nxt/5:20,useful:win,
+     reason:win?'リーシャンを下げてベンチで殴る勝機がある':'リーシャンは基本前に残す（勝機がある時だけにげる）'};
+ }
+ const preserve=activePts>=2&&cur<50&&nxt>0&&threat>=50; // 高ポイントを前に置いたまま殴れない
+ const escape=hp<=threat&&hp<=60&&nxt>cur;                // このままだと倒される
+ const weakFront=(cur<50||hp<=30)&&nxt>cur+30;            // 前が弱い／瀕死でベンチが強い
+ const useful=curRaw<1000&&(preserve||escape||weakFront);
+ if(!useful)return {score:Math.min(60,nxt-cur),useful:false,reason:'ベンチの打点と前の残りHPで判断（今はにげない）'};
+ let score=178+Math.min(25,Math.max(0,nxt-cur)/4);
+ if(preserve)score+=12;
+ if(escape)score+=10;
+ return {score:Math.min(215,score),useful:true,
+   reason:preserve?'殴れない高ポイントポケモンを下げて温存する'
+     :escape?'このままだと倒されるのでにげる':'ベンチの打点と前の残りHPで判断'};
+}
+const AI_TRAINER_SCORE={'博士の研究':170,'セレナの選択':168,'モノマネむすめ':168,'マーズ':158,'レッドカード':158,
+ 'モンスターボール':160,'カナリィ':160,'シトロン':160,'ルチア':160,'ハルカ':158,
+ 'アカギ':165,'グリーンの挑発':165,'サカキ':165,'コルニ':165,'カンナ':165,'シトロンのリュック':165,
+ 'ナツメ':160,'むしよけスプレー':160,'エリカ':150,'リーリエ':150,'ポケモンセンターのお姉さん':150,
+ 'イリマ':150,'フトゥー博士':150,'若手調査員':150,'スピーダー':175,
+ 'エレキジェネレーター':135,'フレイムパッチ':135,'ぎんいろのはね':135,'エレメンタルつけかえ':135,
+ 'チリ':135,'ミツル':135,'オーリム博士':135,'当たりつきアイス':125,'フィールドブロアー':125};
+const AI_DRAW_SUPPORTERS=['博士の研究','セレナの選択','モノマネむすめ'];
+function aiEvaluate(g,idx,a){
+ const p=g.ps[idx];
+ let ev;
+ switch(a.type){
+  case 'attack':{
+   const score=attackScore(g,idx,a);
+   ev={score,useful:score>0,reason:score>=1000?'相手バトルポケモンをきぜつさせられる'
+     :score>=600?'ベンチのポケモンをきぜつさせられる'
+     :score>0?'ダメージと追加効果の価値で評価':'今撃っても価値が低い'};break;}
+  case 'ability':{
+   const useful=aiAbilityUseful(g,idx,a);
+   ev={score:useful?140+aiAbilityScore(g,idx,a)*0.5:-999,useful,
+     reason:useful?'今使うと効果が発揮される':'今使うと効果が薄いので見送り'};break;}
+  case 'evolve': ev=aiEvolveEval(g,idx,a.mon,a.card,false);break;
+  case 'bench':{
+   const threat=oppThreat(g,idx);
+   let useful=true,reason='ベンチを展開する';
+   if(isFossil(a.card)){useful=p.hand.includes('ラムパルド')||p.deck.includes('ラムパルド');
+     reason=useful?'ラムパルドの土台として出す':'ラムパルドがいないので出さない';}
+   else if(a.card==='ミライドンex'||a.card==='コライドンex'){
+     useful=!!a.useAbility||(p.bench.length===0&&p.active&&hpLeft(g,idx,p.active)<=threat);
+     reason=a.useAbility?'特性を今使うために出す':'ミライドンex/コライドンexはトドメ用に温存';}
+   else if(p.bench.length>=2&&a.card!=='リーシャン'&&!a.useAbility&&
+      !p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card))){
+     useful=false;reason='ベンチ3枠目は進化先など条件付き（枠を予約）';}
+   if(a.card==='リーシャン')reason='グッズ封じの壁として前に出す準備';
+   else if(a.useAbility&&useful)reason='特性を今使うために出す';
+   ev={score:85+card(a.card).hp/10+(a.card==='リーシャン'?45:0)+(a.useAbility?55:0),useful,reason};break;}
+  case 'trainer':{
+   if(a.card==='ふしぎなアメ'){ev=aiEvolveEval(g,idx,a.target.mon,a.target.card,true);break;}
+   if(a.card==='そうじゅくエキス'||a.card==='ミクリ'){
+     const evo=p.deck.find(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.target.name));
+     ev=evo?aiEvolveEval(g,idx,a.target,evo,false):{score:-999,useful:false,reason:'進化先が山札にない'};
+     break;}
+   const useful=aiTrainerUseful(g,idx,a);
+   ev={score:useful?(AI_TRAINER_SCORE[a.card]||110):-999,useful,
+     reason:useful?'採用目的に合う局面':'効果が発揮されないので温存（無条件では使わない）'};break;}
+  case 'stadium':{
+   const useful=aiStadiumUseful(g,idx,a);
+   ev={score:useful?70:-999,useful,reason:useful?'自分の場に合う／相手のスタジアムを割る':'今出す価値が薄いので温存'};break;}
+  case 'stadiumEffect':{
+   let useful=true;
+   if(g.stadium.name==='あまくかおる森')useful=p.hand.length<10;
+   if(g.stadium.name==='にじいろの洞窟')
+     useful=!p.attached&&!(g.turn===0&&idx===g.first)&&
+       !mons(p).some(m=>energyNeedScore(g,idx,m,p.zone)>30);
+   ev={score:useful?80:-999,useful,reason:useful?'スタジアム効果を使う':'今使う価値が薄い'};break;}
+  case 'tool':{
+   const useful=aiToolUseful(g,idx,a);
+   ev={score:useful?65+aiToolScore(g,idx,a):-999,useful,
+     reason:useful?'効果のある相手・場面':'効果が発揮されない付け先'};break;}
+  case 'attach':{
+   const need=energyNeedScore(g,idx,a.mon,p.zone);
+   let score=95+need*0.45;
+   // 付けることでバトル場が倒せるようになるなら最優先級
+   if(p.active===a.mon&&p.zone){
+     const before=bestAttackScore(g,idx,a.mon);
+     a.mon.energy.push(p.zone);const after=bestAttackScore(g,idx,a.mon);a.mon.energy.pop();
+     if(before<1000&&after>=1000)score=190;}
+   ev={score,useful:need>-80,
+     reason:need>30?'次のワザに必要なエネルギー':need>-80?'エネルギー付け先の必要度で選択':'付けても無駄になる'};break;}
+  case 'retreat': ev=aiRetreatEval(g,idx,a);break;
+  case 'end': ev={score:0,useful:true,reason:'他に有効な手がなければ番を終わる'};break;
+  default: ev={score:0,useful:false,reason:''};
+ }
+ if(ev.useful&&a.type!=='end')ev.score+=aiBias(g,idx,a);
+ ev.score=Math.round(ev.score);
+ return ev;
+}
 function aiChoose(g,idx,actions){
- const p=g.ps[idx],opp=g.ps[1-idx];
- const byType=t=>actions.filter(a=>a.type===t);
- // 特性（有用なものだけ、価値順）
- const ab=byType('ability').filter(a=>aiAbilityUseful(g,idx,a));
- if(ab.length)return ab.sort((a,b)=>aiAbilityScore(g,idx,b)-aiAbilityScore(g,idx,a))[0];
- // 進化（進化で攻撃できなくなり、今のワザで倒せる場合は遅らせる）
- const ev=byType('evolve').filter(a=>{
-   if(p.active!==a.mon)return true;
-   const nowScore=bestAttackScore(g,idx,a.mon);
-   if(nowScore<1000)return true;
-   const evoMon=Object.assign({},a.mon,{name:a.card});
-   return bestAttackScore(g,idx,evoMon)>0||hpLeft(g,idx,a.mon)<=30;});
- if(ev.length)return ev.sort((a,b)=>card(b.card).hp-card(a.card).hp)[0];
- // ベンチ
- const benchAll=byType('bench');
- const threat=oppThreat(g,idx);
- for(const a of benchAll){
-   if(a.card==='ミライドンex'||a.card==='コライドンex'){
-     const totalEnergy=mons(p).reduce((s,m)=>s+m.energy.length,0);
-     const activeScore=p.active?bestAttackScore(g,idx,p.active):-999;
-     a.useAbility=!!(p.active&&(hpLeft(g,idx,p.active)<=40||
-       p.active.cond.includes('ねむり')||p.active.cond.includes('マヒ')||
-       (totalEnergy>=3&&activeScore<=0)));
+ const p=g.ps[idx];
+ aiPrepare(g,idx,actions);
+ const evals=actions.map(a=>({a,ev:aiEvaluate(g,idx,a)}));
+ const useful=evals.filter(x=>x.ev.useful&&x.a.type!=='attack'&&x.a.type!=='end');
+ if(useful.length){
+   useful.sort((x,y)=>y.ev.score-x.ev.score);
+   const top=useful[0];
+   // 例外: ドロー・サーチの前に、手札を減らす無料行動（ベンチ展開・どうぐ）を先にする
+   // （モノマネむすめの手札枚数・手札上限に効く）
+   if(top.a.type==='trainer'&&['博士の研究','セレナの選択','モノマネむすめ','モンスターボール','カナリィ','シトロン','ルチア','ハルカ'].includes(top.a.card)){
+     const free=useful.find(x=>x.a.type==='bench'||x.a.type==='tool');
+     if(free)return free.a;}
+   const retreat=useful.find(x=>x.a.type==='retreat');
+   if(retreat&&top.a.type==='retreat'){
+     // 例外1: ドロー系サポートで逃げ先・必要カードを引けるなら先に打って判断し直す
+     const draw=useful.find(x=>x.a.type==='trainer'&&AI_DRAW_SUPPORTERS.includes(x.a.card));
+     const targetScore=Math.max(bestAttackScore(g,idx,retreat.a.target),0);
+     if(draw&&(p.hand.length<=2||targetScore<=0))return draw.a;
+     // 例外2: リーシャンを出してから逃げる先にする
+     const leishan=useful.find(x=>x.a.type==='bench'&&x.a.card==='リーシャン');
+     if(leishan&&p.active.name!=='リーシャン')return leishan.a;
+     // 例外3: 逃げ先に付けるとワザが撃てるようになるなら付けを先にする
+     const attach=useful.find(x=>x.a.type==='attach'&&x.a.mon===retreat.a.target);
+     if(attach&&p.zone){
+       const before=bestAttackScore(g,idx,retreat.a.target);
+       retreat.a.target.energy.push(p.zone);
+       const after=bestAttackScore(g,idx,retreat.a.target);
+       retreat.a.target.energy.pop();
+       if(before<=0&&after>0)return attach.a;}
    }
+   return top.a;
  }
- const bench=benchAll.filter(a=>{
-   if(isFossil(a.card))return p.hand.includes('ラムパルド')||p.deck.includes('ラムパルド');
-   if(a.card==='ミライドンex'||a.card==='コライドンex')
-     return a.useAbility||(p.bench.length===0&&p.active&&hpLeft(g,idx,p.active)<=threat);
-   return true;});
- if(bench.length){
-   const sorted=bench.slice().sort((a,b)=>{
-     const va=(a.card==='リーシャン'?50:0)+(a.useAbility?60:0)+card(a.card).hp/10;
-     const vb=(b.card==='リーシャン'?50:0)+(b.useAbility?60:0)+card(b.card).hp/10;
-     return vb-va;});
-   if(p.bench.length<2)return sorted[0];
-   // 3枠目はリーシャン・進化先のあるたね・特性発動時のみ（枠を予約する）
-   const third=sorted.find(a=>a.card==='リーシャン'||a.useAbility||
-     p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card)));
-   if(third)return third;
- }
- // サポート・グッズ
- const tr=byType('trainer').filter(a=>aiTrainerUseful(g,idx,a));
- const priority=['博士の研究','モンスターボール','カナリィ','シトロン','ルチア','ハルカ','セレナの選択','モノマネむすめ','マーズ','レッドカード','ふしぎなアメ','そうじゅくエキス','ミクリ','エレキジェネレーター','フレイムパッチ','ぎんいろのはね','エレメンタルつけかえ','チリ','ミツル','オーリム博士','フィールドブロアー','当たりつきアイス','若手調査員','イリマ','フトゥー博士'];
- for(const name of priority){const cands=tr.filter(x=>x.card===name);if(!cands.length)continue;
-   // 対象選択: エネルギーを必要とする個体・傷ついた個体を優先
-   cands.sort((a,b)=>{
-     const score=x=>x.target&&x.target.name?
-       energyNeedScore(g,idx,x.target,null)+x.target.dmg/2+(p.active===x.target?15:0):0;
-     return score(b)-score(a);});
-   return cands[0];}
- // アカギ/グリーン: 対象の弱点込みでKOできる相手を引っ張る
- for(const name of ['アカギ','グリーンの挑発']){const cands=tr.filter(x=>x.card===name);
-   if(cands.length&&p.active){
-     const ko=cands.find(a=>card(p.active.name).attacks.some(atk=>canPay(p.active,atk.cost)&&
-       attackDamageCalc(g,idx,p.active,atk,a.target)>=hpLeft(g,1-idx,a.target)));
-     if(ko)return ko;}}
- // 回復: 傷が大きい／確定数が変わる／特殊状態を治す場合
- const heals=tr.filter(x=>['エリカ','リーリエ','ポケモンセンターのお姉さん'].includes(x.card)&&x.target);
- if(heals.length){
-   const amount={'エリカ':50,'リーリエ':60,'ポケモンセンターのお姉さん':30};
-   const useful=heals.filter(x=>x.target.dmg>=30||
-     (hpLeft(g,idx,x.target)<=threat&&hpLeft(g,idx,x.target)+amount[x.card]>threat)||
-     (x.card==='ポケモンセンターのお姉さん'&&x.target.cond.length));
-   if(useful.length)return useful.sort((a,b)=>b.target.dmg-a.target.dmg)[0];}
- // ダメージ追加系は、追加でKOに届く時だけ使う
- if(p.active&&opp.active&&!p.usedSupporter){
-   const bestAtk=Math.max(0,...card(p.active.name).attacks.filter(a=>canPay(p.active,a.cost)).map(a=>attackDamageCalc(g,idx,p.active,a)));
-   const buffs=[['サカキ',10,true],['コルニ',30,hasType(p.active,'闘')&&isEx(opp.active.name)],
-     ['カンナ',30,['ジュゴン','パルシェン','ラプラス'].includes(baseName(p.active.name))],
-     ['シトロンのリュック',20,['レアコイル','エレザード'].includes(baseName(p.active.name))]];
-   for(const [name,bonus,ok] of buffs){const a=tr.find(x=>x.card===name);
-     if(a&&ok&&bestAtk>0&&bestAtk<hpLeft(g,1-idx,opp.active)&&bestAtk+bonus>=hpLeft(g,1-idx,opp.active))return a;}}
- // ナツメ/むしよけ: 相手の攻撃準備ができた前を、撃てないベンチと替える
- const nat=tr.find(x=>x.card==='ナツメ'||x.card==='むしよけスプレー');
- if(nat&&opp.active&&opp.bench.length&&bestAttackScore(g,idx,p.active)<1000){
-   const oppScore=bestAttackScore(g,1-idx,opp.active);
-   const benchBest=Math.max(...opp.bench.map(m=>bestAttackScore(g,1-idx,m)));
-   if(oppScore>40&&benchBest<oppScore-30)return nat;}
- const stadium=byType('stadium').filter(a=>aiStadiumUseful(g,idx,a));
- if(stadium.length)return stadium[0];
- const se=byType('stadiumEffect').filter(a=>{
-   if(g.stadium.name==='あまくかおる森')return p.hand.length<10;
-   if(g.stadium.name==='にじいろの洞窟'){
-     if(p.attached||(g.turn===0&&idx===g.first))return false;
-     // バトル場・ベンチの誰かが必要とする色なら出し直さない
-     return !mons(p).some(m=>energyNeedScore(g,idx,m,p.zone)>30);}
-   return true;});
- if(se.length)return se[0];
- const tool=byType('tool').filter(a=>aiToolUseful(g,idx,a));
- if(tool.length)return tool.sort((a,b)=>aiToolScore(g,idx,b)-aiToolScore(g,idx,a))[0];
- // エネルギー付け: タイプの必要度で選ぶ
- const at=byType('attach');
- if(at.length){
-   const sorted=at.slice().sort((a,b)=>energyNeedScore(g,idx,b.mon,p.zone)-energyNeedScore(g,idx,a.mon,p.zone));
-   if(energyNeedScore(g,idx,sorted[0].mon,p.zone)>-80)return sorted[0];}
- // にげる判定（スピーダーは実際ににげる場合のみ）
- const ret=byType('retreat');
- const activeScore=p.active?bestAttackScore(g,idx,p.active):-999;
- const retreatTarget=ret.filter(a=>bestAttackScore(g,idx,a.target)>0)
-   .sort((a,b)=>bestAttackScore(g,idx,b.target)-bestAttackScore(g,idx,a.target))[0];
- const benchScore=retreatTarget?bestAttackScore(g,idx,retreatTarget.target):-999;
- const leishanWinChance=p.active&&p.active.name==='リーシャン'&&benchScore>=90&&activeScore<50;
- const wantRetreat=!!(retreatTarget&&p.active&&activeScore<1000&&
-   (p.active.name!=='リーシャン'||leishanWinChance)&&
-   (activeScore<50||hpLeft(g,idx,p.active)<=30)&&
-   benchScore>activeScore+30);
- if(wantRetreat)return retreatTarget;
- if(p.active&&p.bench.length&&!p.retreated&&!p.active.cantRetreat&&
-    !p.active.cond.includes('ねむり')&&!p.active.cond.includes('マヒ')&&p.active.name!=='リーシャン'){
-   const cost=retreatCost(g,idx,p.active);
-   const speeder=tr.find(x=>x.card==='スピーダー');
-   const benchBest=Math.max(...p.bench.map(m=>bestAttackScore(g,idx,m)));
-   if(speeder&&benchBest>activeScore+30&&activeScore<1000&&(activeScore<50||hpLeft(g,idx,p.active)<=30)&&
-      p.active.energy.length===cost-1&&cost>0)return speeder;}
- // 攻撃: ダメージ＋効果の価値で選ぶ（0ダメージの加速・ドロー等も使う）
- const attacks=byType('attack');
- if(attacks.length){
-   const best=attacks.slice().sort((a,b)=>attackScore(g,idx,b)-attackScore(g,idx,a))[0];
-   if(attackScore(g,idx,best)>0)return best;}
- // 残りのベンチ
- if(bench.length&&p.bench.length<3)return bench[0];
+ const attacks=evals.filter(x=>x.a.type==='attack'&&x.ev.useful)
+   .sort((x,y)=>y.ev.score-x.ev.score);
+ if(attacks.length)return attacks[0].a;
  return actions.find(a=>a.type==='end');
 }
 
-/* AIの候補手と評価（表示・記録用。判断そのものはaiChooseの優先順パイプライン） */
-const AI_PHASE={ability:1,evolve:2,bench:3,trainer:4,stadium:5,stadiumEffect:6,tool:7,attach:8,retreat:9,attack:10,end:11};
-const AI_TRAINER_PRIORITY=['博士の研究','モンスターボール','カナリィ','シトロン','ルチア','ハルカ','セレナの選択','モノマネむすめ','マーズ','レッドカード','ふしぎなアメ','そうじゅくエキス','ミクリ','エレキジェネレーター','フレイムパッチ','ぎんいろのはね','エレメンタルつけかえ','チリ','ミツル','オーリム博士','フィールドブロアー','当たりつきアイス','若手調査員','イリマ','フトゥー博士','アカギ','グリーンの挑発','エリカ','リーリエ','ポケモンセンターのお姉さん','サカキ','コルニ','カンナ','シトロンのリュック','ナツメ','むしよけスプレー','スピーダー'];
+/* AIの候補手と評価（表示・記録用。aiChooseと同じ aiEvaluate を使う） */
+const AI_PHASE={ability:1,evolve:2,bench:3,retreat:4,trainer:5,stadium:6,stadiumEffect:7,tool:8,attach:9,attack:10,end:11};
 function aiCandidate(g,idx,a,chosen){
- const p=g.ps[idx];
- let score=0,reason='',useful=true;
- switch(a.type){
-  case 'attack':{
-   score=attackScore(g,idx,a);
-   reason=score>=1000?'相手バトルポケモンをきぜつさせられる'
-     :score>=600?'ベンチのポケモンをきぜつさせられる'
-     :score>0?'ダメージと追加効果の価値で評価':'今撃っても価値が低い';
-   useful=score>0;break;}
-  case 'ability':{
-   useful=aiAbilityUseful(g,idx,a);
-   score=useful?aiAbilityScore(g,idx,a):-999;
-   reason=useful?'今使うと効果が発揮される':'今使うと効果が薄いので見送り';break;}
-  case 'evolve':{
-   score=100+card(a.card).hp/10;reason='進化して打点とHPを上げる';break;}
-  case 'bench':{
-   score=80+card(a.card).hp/10+(a.card==='リーシャン'?50:0)+(a.useAbility?60:0);
-   reason=a.card==='リーシャン'?'グッズ封じの壁として前に出す準備'
-     :a.useAbility?'特性を今使うために出す'
-     :p.bench.length>=2?'ベンチ3枠目は進化先など条件付き（枠を予約）':'ベンチを展開する';
-   if(p.bench.length>=2&&a.card!=='リーシャン'&&!a.useAbility&&
-      !p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card)))useful=false;
-   break;}
-  case 'trainer':{
-   useful=aiTrainerUseful(g,idx,a);
-   const pi=AI_TRAINER_PRIORITY.indexOf(a.card);
-   score=useful?120-(pi<0?40:pi):-999;
-   reason=useful?'採用目的に合う局面':'効果が発揮されないので温存（無条件では使わない）';break;}
-  case 'stadium':{
-   useful=aiStadiumUseful(g,idx,a);score=useful?60:-999;
-   reason=useful?'自分の場に合う／相手のスタジアムを割る':'今出す価値が薄いので温存';break;}
-  case 'stadiumEffect':{score=55;reason='スタジアム効果を使う';break;}
-  case 'tool':{
-   useful=aiToolUseful(g,idx,a);score=useful?40+aiToolScore(g,idx,a):-999;
-   reason=useful?'効果のある相手・場面':'効果が発揮されない付け先';break;}
-  case 'attach':{
-   score=energyNeedScore(g,idx,a.mon,p.zone);
-   reason=score>30?'次のワザに必要なエネルギー':score>-80?'エネルギー付け先の必要度で選択':'付けても無駄になる';
-   useful=score>-80;break;}
-  case 'retreat':{
-   const cur=p.active?bestAttackScore(g,idx,p.active):-999;
-   const nxt=bestAttackScore(g,idx,a.target);
-   score=nxt-cur;
-   reason=p.active&&p.active.name==='リーシャン'?'リーシャンは基本前に残す（勝機がある時だけにげる）'
-     :'ベンチの打点と前の残りHPで判断';
-   useful=score>30&&cur<1000;break;}
-  case 'end':{score=0;reason='他に有効な手がなければ番を終わる';break;}
-  default:{score=0;reason='';}
- }
+ const ev=aiEvaluate(g,idx,a);
  // 表示用ラベル: 選ばれなかった手札のカード名は伏せる（手札が透けないように）
  let publicLabel=a.label;
  if(!chosen){
@@ -1240,10 +1265,21 @@ function aiCandidate(g,idx,a,chosen){
   else if(a.type==='stadium')publicLabel='スタジアムを出す（手札）';
  }
  return {label:a.label,publicLabel,type:a.type,phase:AI_PHASE[a.type]||99,
-   score:Math.round(score),useful,reason,chosen:!!chosen};
+   score:ev.score,useful:ev.useful,reason:ev.reason,chosen:!!chosen};
 }
 function aiExplain(g,idx,actions,chosen){
+ aiPrepare(g,idx,actions);
  const cands=actions.map(a=>aiCandidate(g,idx,a,a===chosen));
+ // 順序例外で後回しになったにげるには、その旨を理由に添える（表示と選択の食い違い防止）
+ const ret=cands.find(c=>c.type==='retreat'&&c.useful&&!c.chosen);
+ if(ret&&chosen){
+   if(chosen.type==='trainer'&&AI_DRAW_SUPPORTERS.includes(chosen.card))
+     ret.reason+='（ドローしてからにげるか判断）';
+   else if(chosen.type==='bench'&&chosen.card==='リーシャン')
+     ret.reason+='（リーシャンを出してから判断）';
+   else if(chosen.type==='attach')
+     ret.reason+='（逃げ先にエネルギーを付けてから判断）';
+ }
  // 選んだ手を先頭に、残りは評価の高い順（ワザの評価も見えるように）
  cands.sort((x,y)=>(y.chosen-x.chosen)||(y.score-x.score)||(x.phase-y.phase));
  return cands;
@@ -1274,4 +1310,4 @@ function aiPlayTurn(g,idx){
  }
  if(!g.pending)runPendingContinuations(g);
 }
-if(typeof module!=='undefined')module.exports={setData,setRng,newGame,aiSetup,humanSetup,startTurn,endTurn,legalActions,applyAction,aiPlayTurn,aiChoose,aiExplain,stateSummary,hpLeft,maxHp,card,mons,checkKO,attackDamageCalc,attackScore,dealDamage,addCond,canEvolve,trainerUsable,evolveMon,switchActive,runPendingContinuations,energyNeedScore,newMon,hasType};
+if(typeof module!=='undefined')module.exports={setData,setRng,newGame,aiSetup,humanSetup,startTurn,endTurn,legalActions,applyAction,aiPlayTurn,aiChoose,aiExplain,aiEvaluate,aiFeatureKey,AI_BIAS,stateSummary,hpLeft,maxHp,card,mons,checkKO,attackDamageCalc,attackScore,dealDamage,addCond,canEvolve,trainerUsable,evolveMon,switchActive,runPendingContinuations,energyNeedScore,newMon,hasType};
