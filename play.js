@@ -68,12 +68,12 @@ function renderSelect(){
  $('#main').innerHTML=`
  <label>自分のデッキ</label><select id="myDeck">${opts}</select>
  <div style="font-size:13px;color:#bbb;margin:2px 0 8px">相手のデッキ：${esc(oppPoolLabel)}からランダム（開始時に分かるのはエネルギー種類だけ）</div>
- <button class="btn" id="start">対戦開始（相手・先攻後攻ランダム）</button>
- <button class="btn sub" id="dlAll">保存済みの記録をダウンロード</button>`;
+ <button class="btn" id="start">対戦開始（相手・先攻後攻ランダム）</button>`
+ +recordsPanelHtml();
  $('#myDeck').value=myDeckIdx;
  $('#myDeck').onchange=()=>{myDeckIdx=+$('#myDeck').value;};
  $('#start').onclick=()=>{myDeckIdx=+$('#myDeck').value;startGame();};
- $('#dlAll').onclick=()=>download('pokepoke-play-records.json',localStorage.getItem('playRecords')||'[]');
+ bindRecordsPanel(renderSelect);
 }
 function monHtml(mon,owner,cls){
  if(!mon)return `<div class="mon ${cls||''}"><div class="tile">空き</div></div>`;
@@ -204,43 +204,91 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:16,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:17,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
-  const all=JSON.parse(localStorage.getItem('playRecords')||'[]');all.push(rec);
-  localStorage.setItem('playRecords',JSON.stringify(all));}
- const recText=JSON.stringify(rec);
- const subject='ポケポケ擬似対戦の記録 '+rec.myDeck+' vs '+rec.oppDeck;
+  try{const all=loadUnsent();all.push(rec);
+   localStorage.setItem('playRecords',JSON.stringify(all));}
+  catch(e){alert('記録を端末に保存できませんでした（容量不足の可能性）。未送信の記録をまとめて送って空けてください');}}
  $('#main').innerHTML=boardHtml(true)+oppEventsHtml()
   +`<div class="result">${g.winner==='draw'?'引き分け':g.winner===0?'勝ち！':'負け'}</div>
-    <div class="prompt">相手のデッキは「${esc(g.ps[1].deckName)}」でした。対戦終了。学習に使うので、記録をMuseに送ってください（ワンタップ）</div>`
-  +`<button class="btn" id="share">Museに送る（共有）</button>
-    <button class="btn sub" id="mail">メールで送る（宛先入り・記録をコピーして貼り付け）</button>
-    <button class="btn sub" id="cp">記録をコピー</button>
-    <button class="btn sub" id="dl">この対戦の記録をダウンロード（JSON）</button>
-    <button class="btn" id="again">もう一戦（相手ランダム）</button>
+    <div class="prompt">相手のデッキは「${esc(g.ps[1].deckName)}」でした。記録は自動で貯めたので、このままもう一戦して大丈夫です</div>`
+  +recordsPanelHtml()
+  +`<button class="btn" id="again">もう一戦（相手ランダム）</button>
     <button class="btn sub" id="back">デッキ選択に戻る</button>`
   +aiThoughtHtml()+logHtml();
- $('#share').onclick=async()=>{
-   const file=new File([recText],'pokepoke-play-'+Date.now()+'.json',{type:'application/json'});
-   try{
-     if(navigator.canShare&&navigator.canShare({files:[file]})){
-       await navigator.share({title:subject,files:[file]});return;}
-     if(navigator.share){await navigator.share({title:subject,text:recText});return;}
-     throw new Error('share unavailable');
-   }catch(e){
-     if(e&&e.name==='AbortError')return;
-     try{await navigator.clipboard.writeText(recText);alert('共有が使えない端末でした。記録をコピーしたので、Museのチャットに貼り付けてください');}
-     catch(_){alert('共有もコピーも使えませんでした。ダウンロードして送ってください');}
-   }};
- $('#mail').onclick=async()=>{
-   try{await navigator.clipboard.writeText(recText);}catch(_){}
-   location.href='mailto:katotakahiro@muse.ai?subject='+encodeURIComponent(subject)
-     +'&body='+encodeURIComponent('擬似対戦の記録です。コピー済みの記録をこの下に貼り付けて送信してください。\n\n');};
- $('#dl').onclick=()=>download('pokepoke-play-'+Date.now()+'.json',JSON.stringify(rec,null,2));
- $('#cp').onclick=()=>navigator.clipboard.writeText(recText).then(()=>alert('コピーしました。Museのチャットに貼り付けてください'));
+ bindRecordsPanel(renderResult);
  $('#again').onclick=startGame;
  $('#back').onclick=renderSelect;
+}
+/* 対戦記録の蓄積＋一括送信。
+   記録は対戦終了ごとに localStorage の playRecords（JSON配列）に貯まる。
+   毎回送る必要はなく、気が向いた時に「まとめて送る」で1ファイルにして送る。
+   送信できたことを確認してから、送った分だけ消す。 */
+function loadUnsent(){
+ try{const a=JSON.parse(localStorage.getItem('playRecords')||'[]');return Array.isArray(a)?a:[];}
+ catch(e){return[];}
+}
+function clearUnsent(n){
+ const all=loadUnsent();all.splice(0,n);
+ try{localStorage.setItem('playRecords',JSON.stringify(all));}catch(e){}
+}
+function recordsFileName(){
+ const d=new Date(),p=x=>String(x).padStart(2,'0');
+ return 'pokepoke-play-records-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.json';
+}
+function recordsPanelHtml(){
+ const n=loadUnsent().length;
+ const kb=Math.max(1,Math.round((localStorage.getItem('playRecords')||'').length/1024));
+ return `<div class="records-panel">
+  <div class="records-title">未送信の記録 ${n}件${n?'（約'+kb+'KB）':''}</div>
+  <div class="records-note">記録は自動で貯まります。毎回送らなくて大丈夫です。気が向いた時にまとめて送ってください。</div>
+  <button class="btn" id="sendAll" ${n?'':'disabled'}>まとめて送る（${n}件）</button>
+  <button class="btn sub" id="mailAll" ${n?'':'disabled'}>メールで送る（ファイルを保存して添付）</button>
+  <div class="records-msg" id="recordsMsg"></div>
+ </div>`;
+}
+function bindRecordsPanel(rerender){
+ const send=$('#sendAll'),mail=$('#mailAll');
+ if(send)send.onclick=()=>sendAllRecords(rerender);
+ if(mail)mail.onclick=()=>mailAllRecords(rerender);
+}
+function confirmClearUnsent(n,rerender){
+ if(confirm('送信できましたか？\n「OK」で未送信の記録'+n+'件を消します。まだ送れていない場合は「キャンセル」で残してください。')){
+  clearUnsent(n);rerender();
+ }
+}
+async function sendAllRecords(rerender){
+ const all=loadUnsent();if(!all.length)return;
+ const text=JSON.stringify(all),name=recordsFileName();
+ const subject='ポケポケ擬似対戦の記録 '+all.length+'件';
+ const file=new File([text],name,{type:'application/json'});
+ if(navigator.canShare&&navigator.canShare({files:[file]})){
+  try{await navigator.share({title:subject,files:[file]});}
+  catch(e){if(e&&e.name==='AbortError')return; /* 共有失敗時はダウンロードへ */
+   download(name,text);return showDownloadGuide(name,all.length,rerender);}
+  confirmClearUnsent(all.length,rerender);
+ }else{
+  download(name,text);
+  showDownloadGuide(name,all.length,rerender);
+ }
+}
+function mailAllRecords(rerender){
+ const all=loadUnsent();if(!all.length)return;
+ const name=recordsFileName();
+ download(name,JSON.stringify(all));
+ showDownloadGuide(name,all.length,rerender,true);
+}
+function showDownloadGuide(name,n,rerender,forMail){
+ const subject='ポケポケ擬似対戦の記録 '+n+'件';
+ const body='擬似対戦の記録'+n+'件を添付します。保存したファイル「'+name+'」を添付して送信してください。';
+ const msg=$('#recordsMsg');if(!msg)return;
+ msg.innerHTML='ファイル「'+esc(name)+'」を保存しました。'
+  +(forMail?'メールに添付して送ってください（本文への貼り付けは途中で切れるので、必ず添付で）。'
+           :'共有が使えない端末でした。保存したファイルをメール等に添付して送ってください。')
+  +`<a class="btn sub" style="text-align:center;text-decoration:none" href="mailto:katotakahiro@muse.ai?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}">メール作成画面を開く（宛先入り）</a>
+    <button class="btn sub" id="clearSent">送信済みなので記録${n}件を消す</button>`;
+ $('#clearSent').onclick=()=>confirmClearUnsent(n,rerender);
 }
 function download(name,text){
  const a=document.createElement('a');
