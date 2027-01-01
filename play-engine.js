@@ -746,8 +746,8 @@ function startTurn(g,idx){
  p.flags={}; // 若手調査員等のフラグは自分の次の番の開始で切れる（相手の番の間だけ有効）
  for(const pl of g.ps)for(const m of mons(pl))m._koByAttack=null;
  if(!(g.turn===0&&idx===g.first)){draw(g,p,1);}
- p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);
  const noEnergy=(g.turn===0&&idx===g.first);
+ if(!noEnergy){p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);}else p.zone=null;
  log(g,'--- '+(idx===0?'あなた':'相手')+'の番（'+p.turns+'ターン目）'+(noEnergy?'エネルギーなし（先攻1ターン目）':'エネルギー: '+p.zone)+' ---');
  // ねむり回復コインはポケモンチェック（番の終わり）のみ。番の開始では振らない
 }
@@ -837,7 +837,9 @@ function attackScore(g,idx,a){
  let mm;
  if((mm=eff.match(/相手のベンチポケモン1匹にも(\d+)ダメージ/))){
    const t=a.target&&opp.bench.includes(a.target)?a.target:opp.bench[0];
-   if(t){score+=+mm[1]*0.7;if(+mm[1]>=hpLeft(g,1-idx,t))score+=400;}}
+   if(t){score+=+mm[1]*0.7;if(+mm[1]>=hpLeft(g,1-idx,t))score+=400;
+    // v19: 進化直前のたねを優先して削る
+    if(card(t.name).stage==='たね'&&t.played<g.turn)score+=18;}}
  if((mm=eff.match(/相手のベンチポケモン全員にも(\d+)ダメージ/)))score+=+mm[1]*opp.bench.length*0.7;
  // 0ダメージでも採用目的のあるワザを評価する
  if((mm=eff.match(/エネルギーゾーンから(.+?)エネルギーを1個出し、ベンチ(?:の(.+?))?ポケモンにつける/))){
@@ -857,7 +859,7 @@ function attackScore(g,idx,a){
    if(eff.includes('やけどとこんらん'))score+=35;
    if(eff.includes('マヒにする'))score+=18;
  }
- if(eff.includes('グッズを出して使えない'))score+=opp.hand.some(c=>card(c).kind==='グッズ')?32:12;
+ if(eff.includes('グッズを出して使えない'))score+=24; // v19: 相手手札は覗かない
  if(eff.match(/ワザのダメージを-\d+する/))score+=26;
  if(eff.includes('にげられない'))score+=14;
  if(eff.includes('ワザを使うとき')&&eff.includes('コイン'))score+=24;
@@ -865,7 +867,7 @@ function attackScore(g,idx,a){
  if(eff.includes('受けるワザのダメージを-30する'))score+=20;
  if((mm=eff.match(/このポケモンのHPを(\d+)回復/)))score+=Math.min(mon.dmg,+mm[1])*0.7;
  if(eff.includes('サポートを1枚選び、トラッシュ'))
-   score+=opp.hand.some(c=>card(c).kind==='サポート')?30:0;
+   score+=Math.min(30,opp.hand.length*6); // v19: 手札枚数から推定
  // 自傷・エネルギー破棄・反撃のリスク
  if((mm=eff.match(/(?:^|。)このポケモンにも(\d+)ダメージ。/)))score-=+mm[1]*0.6;
  if(eff.includes('きぜつしたなら、このポケモンにも50ダメージ')&&opp.active&&dmg>=hpLeft(g,1-idx,opp.active))score-=30;
@@ -896,8 +898,12 @@ function bestAttackScore(g,idx,mon){
 function oppThreat(g,idx){
  const opp=g.ps[1-idx];if(!opp.active)return 0;
  let best=0;
+ // v19: 次番に付くのは予告済みエネルギー（nextZone）だけ
+ const added=opp.nextZone&&g.current===idx;
+ if(added)opp.active.energy.push(opp.nextZone);
  for(const atk of card(opp.active.name).attacks)if(canPay(opp.active,atk.cost))
    best=Math.max(best,attackDamageCalc(g,1-idx,opp.active,atk));
+ if(added)opp.active.energy.pop();
  return best;
 }
 /* 空打ち（対象なしサーチ）のモノマネケア評価。
@@ -974,7 +980,9 @@ function aiTrainerUseful(g,idx,a){
   case 'ルチア': return p.hand.length<10&&deckHas(c=>isBasicPoke(c)&&card(c).hp<=50);
   case 'ハルカ': return p.hand.length<10&&deckHas(c=>isPoke(c)&&!isFossil(c));
   case 'モノマネむすめ': return opp.hand.length>p.hand.length;
-  case 'マーズ': return opp.hand.length>Math.max(0,3-opp.points);
+  case 'マーズ': return opp.hand.length>=5||
+    (opp.hand.length>Math.max(0,3-opp.points)&&
+     p.bench.some(m=>m.dmg>0&&opp.points+(card(m.name).points||1)>=3));
   case 'レッドカード': return opp.hand.length>=4;
   case 'エレキジェネレーター': return !!(a.target&&energyNeedScore(g,idx,a.target,'雷')>0);
   case 'フレイムパッチ': return !!(p.active&&hasType(p.active,'炎')&&p.discardEnergy.includes('炎')&&energyNeedScore(g,idx,p.active,'炎')>-20);
@@ -1064,7 +1072,8 @@ function aiAbilityUseful(g,idx,a){
 }
 function aiAbilityScore(g,idx,a){
  if(a.mon.name==='ゲッコウガ'&&a.target){
-   let sc=20;if(20>=hpLeft(g,1-idx,a.target))sc+=600+(card(a.target.name).points||1)*100;
+   let sc=20;if(card(a.target.name).stage==='たね'&&a.target.played<g.turn)sc+=18;
+   if(20>=hpLeft(g,1-idx,a.target))sc+=600+(card(a.target.name).points||1)*100;
    else if(a.target.dmg>0)sc+=10;return sc;}
  if(a.mon.name==='ゲッコウガex')return 80;
  if(a.mon.name==='モルフォン')return 30;
@@ -1213,6 +1222,10 @@ function aiEvolveEval(g,idx,mon,evoName,isCandy){
  if(p.active===mon&&(card(evoName).points||1)>(card(mon.name).points||1)&&
     threat>=evoHpLeft&&evoScore<1000)
    return {score:40,useful:false,reason:'進化しても倒されてポイントを献上するので遅らせる'};
+ // v19: ベンチ空で3ptメガ進化は引きずり出し負け形。倒せる/相手2pt以外は遅らせる
+ if((card(evoName).points||1)>=3&&p.bench.length===0&&p.active!==mon&&
+    g.ps[1-idx].points<2)
+   return {score:40,useful:false,reason:'ベンチがいない状態で3ptに進化すると引きずり出されて負ける形なので遅らせる'};
  let score=195+(card(evoName).hp-card(mon.name).hp)/5+(isCandy?10:0);
  if(p.active===mon)score+=Math.max(-30,Math.min(60,(Math.max(evoScore,0)-Math.max(nowScore,0))*0.3));
  if(mon.cond.length)score+=25; // 進化で特殊状態が治る
@@ -1248,7 +1261,9 @@ function aiRetreatEval(g,idx,a){
  // 交代先がすぐ倒されて同じ以上のポイントを献上するなら割り引く
  const targetHp=hpLeft(g,idx,a.target),targetPts=card(a.target.name).points||1;
  const targetRisk=(threat>0&&targetHp<=threat&&targetPts>=activePts&&nxt<600)?25:0;
- const net=(nxt-cur)-costPenalty+Math.max(dyingValue,preserve)+weakFront-targetRisk;
+ // v19: 3ptフィニッシャーは倒し切る番以外前に出さない
+ const gatePenalty=(targetPts>=3&&nxt<600&&g.ps[1-idx].points<2)?35:0;
+ const net=(nxt-cur)-costPenalty+Math.max(dyingValue,preserve)+weakFront-targetRisk-gatePenalty;
  const useful=curRaw<1000&&nxt>0&&net>25;
  if(!useful)return {score:Math.min(60,net),useful:false,
    reason:cur>=40?'前が今殴れるので、逃げエネを捨ててまで交代しない'
@@ -1292,6 +1307,11 @@ function aiEvaluate(g,idx,a){
    else if(p.bench.length>=2&&a.card!=='リーシャン'&&!a.useAbility&&
       !p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card))){
      useful=false;reason='ベンチ3枠目は進化先など条件付き（枠を予約）';}
+   // v19: 脆い進化元だけのベンチにしない（ナツメ引き先耐性）
+   if(useful&&p.bench.length>=2&&card(a.card).stage==='たね'&&card(a.card).hp<=60&&
+      p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card))&&
+      !p.bench.some(m=>(card(m.name).points||1)===1&&retreatCost(g,idx,m)<=1)){
+     useful=false;reason='脆い進化元だけのベンチにしない（ナツメ引き先の壁がない）';}
    if(a.card==='リーシャン')reason='グッズ封じの壁として前に出す準備';
    else if(a.useAbility&&useful)reason='特性を今使うために出す';
    ev={score:85+card(a.card).hp/10+(a.card==='リーシャン'?45:0)+(a.useAbility?55:0),useful,reason};break;}
@@ -1309,6 +1329,10 @@ function aiEvaluate(g,idx,a){
    let tscore=AI_TRAINER_SCORE[a.card]||110,treason='採用目的に合う局面';
    // 手札2枚以下ではモノマネむすめで引き直すのが先（博士等を先に打つと
    // 手札が増えてモノマネの差が消える）。キーカードを抱えている時は除く。
+   // v19: アメか進化先片方だけある様子見
+   if(useful&&a.card==='モノマネむすめ'&&g.ps[1-idx].hand.length<=5&&
+      p.hand.includes('ふしぎなアメ')!==p.hand.some(c=>isPoke(c)&&card(c).stage==='2進化')){
+     tscore-=16;treason='アメか進化先の片方があるのでモノマネは様子見寄り';}
    if(useful&&a.card==='モノマネむすめ'&&p.hand.length<=2){
      const others=p.hand.filter(c=>c!=='モノマネむすめ');
      const key=others.some(c=>(isPoke(c)&&card(c).evolvesFrom&&
@@ -1328,7 +1352,18 @@ function aiEvaluate(g,idx,a){
        !mons(p).some(m=>energyNeedScore(g,idx,m,p.zone)>30);
    ev={score:useful?80:-999,useful,reason:useful?'スタジアム効果を使う':'今使う価値が薄い'};break;}
   case 'tool':{
-   const useful=aiToolUseful(g,idx,a);
+   let useful=aiToolUseful(g,idx,a);
+   // v19: どうぐ4枚目は倒す番まで温存（3枚で止める情報隠し）/
+   // 大きなマントは確定数が変わる直前まで温存
+   const toolsInPlay=mons(p).filter(m=>m.tool).length;
+   if(useful&&toolsInPlay===3&&mons(p).some(m=>baseName(m.name)==='デデンネex')&&
+      p.hand.length<7&&bestAttackScore(g,idx,p.active)<600){
+     useful=false;}
+   if(useful&&a.card==='大きなマント'&&p.turns<=6&&p.hand.length<7){
+     const threat=oppThreat(g,idx);
+     const cross=mons(p).some(m=>!m.tool&&hpLeft(g,idx,m)<=threat&&
+       hpLeft(g,idx,m)+20>threat);
+     if(!cross)useful=false;}
    if(useful){
      const dump=aiHandDumpValue(g,idx);
      ev={score:65+aiToolScore(g,idx,a),useful,
