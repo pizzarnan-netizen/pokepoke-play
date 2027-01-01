@@ -919,6 +919,7 @@ function aiSearchHasTarget(g,idx,a){
   default: return true;
  }
 }
+const AI_MONOMANE_CACHE={};
 function aiOppMonomaneLikelihood(g,idx){
  const opp=g.ps[1-idx];
  const discarded=opp.discard.filter(c=>c==='モノマネむすめ').length;
@@ -931,12 +932,15 @@ function aiOppMonomaneLikelihood(g,idx){
  for(const c of opp.discard)addSeen(c);
  if(g.stadium&&g.stadium.owner===1-idx)addSeen(g.stadium.name);
  const energyKey=a=>[...a].sort().join('/');
+ const cacheKey=energyKey(opp.energyTypes)+'|'+
+   Object.entries(seen).sort().map(([c,n])=>c+'x'+n).join(',');
+ if(cacheKey in AI_MONOMANE_CACHE)return AI_MONOMANE_CACHE[cacheKey];
  const consistent=DATA.decks.filter(d=>
    energyKey(d.energy)===energyKey(opp.energyTypes)&&
    Object.entries(seen).every(([c,n])=>(d.cards[c]||0)>=n));
  const pool=consistent.length?consistent:DATA.decks;
  const remaining=pool.filter(d=>(d.cards['モノマネむすめ']||0)>discarded).length;
- return remaining/pool.length;
+ return AI_MONOMANE_CACHE[cacheKey]=remaining/pool.length;
 }
 function aiEmptySearchCareEval(g,idx,a){
  // 対象がいる通常サーチはここでは扱わない
@@ -1082,12 +1086,60 @@ function aiToolUseful(g,idx,a){
   default: return true;
  }
 }
+/* 手札を1枚減らす価値（どうぐ付け・空打ち等の共通評価）。
+   - しあわせタマゴ付きが倒されそうで手札5枚以下: 手札に残すと
+     タマゴで引ける枚数がその分減るので、場に出して空ける価値が大きい。
+   - 相手のモノマネむすめで引かれる枚数を減らす（公開情報から推定）。
+   - 手札が多いほどドロー系・手札上限に響く。 */
+function aiHandDumpValue(g,idx){
+ const p=g.ps[idx],opp=g.ps[1-idx],hand=p.hand.length;
+ let v=0;
+ const threat=oppThreat(g,idx);
+ if(hand<=5&&p.active&&p.active.tool==='しあわせタマゴ'&&threat>0&&
+    hpLeft(g,idx,p.active)<=threat)v+=35;
+ const diff=hand-opp.hand.length;
+ if(hand>=5&&diff>=1)v+=Math.min(24,aiOppMonomaneLikelihood(g,idx)*diff*10);
+ if(hand>=8)v+=12;else if(hand>=6)v+=5;
+ return v;
+}
 function aiToolScore(g,idx,a){
  const p=g.ps[idx];let sc=p.active===a.mon?30:10;
- if(a.card==='しあわせタマゴ'&&p.active===a.mon&&hpLeft(g,idx,a.mon)<=oppThreat(g,idx))sc+=30;
+ // どうぐを場に出すこと自体で手札が1枚減る価値（タマゴ・モノマネケア）
+ sc+=aiHandDumpValue(g,idx);
+ if(a.card==='しあわせタマゴ'){
+   if(p.active===a.mon&&hpLeft(g,idx,a.mon)<=oppThreat(g,idx))sc+=30;
+   // ベンチのタマゴは、進化して前に出る／エネルギーを投資済みの個体を優先
+   if(p.bench.includes(a.mon)){
+     if(p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.mon.name)))sc+=12;
+     sc+=Math.min(12,a.mon.energy.length*6);}
+   // その個体に付けたい別のどうぐが手札にあるなら、枠を塞がない
+   if(p.hand.some(c=>c!==a.card&&card(c).kind==='どうぐ'&&
+      aiToolUseful(g,idx,{card:c,mon:a.mon})))sc-=20;
+ }
  if(a.card==='クリアヴェール'&&p.active===a.mon)sc+=20;
  if(a.card==='まもりのポンチョ'&&p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.mon.name)))sc+=20;
  return sc;
+}
+/* 効果が発揮されないどうぐでも、手札を減らす価値が十分あれば場に出す。
+   例: 2枚目のしあわせタマゴをベンチに付けて手札を空け、前のタマゴで
+   引ける枚数を増やす／モノマネで引かれる枚数を減らす。
+   ただし、その個体に付けたい有効などうぐが手札にある時は枠を温存する。 */
+function aiToolDumpEval(g,idx,a){
+ const p=g.ps[idx],hand=p.hand.length;
+ if(p.hand.some(c=>c!==a.card&&card(c).kind==='どうぐ'&&
+    aiToolUseful(g,idx,{card:c,mon:a.mon})))return null;
+ const dump=aiHandDumpValue(g,idx);
+ const eggDying=hand<=5&&p.active&&p.active.tool==='しあわせタマゴ'&&
+   oppThreat(g,idx)>0&&hpLeft(g,idx,p.active)<=oppThreat(g,idx);
+ const monomaneRisk=hand>=6&&hand-g.ps[1-idx].hand.length>=2&&
+   aiOppMonomaneLikelihood(g,idx)>0.25;
+ if(!eggDying&&!monomaneRisk&&hand<9)return null;
+ // 枠を塞ぐ損は、ポイント・投資エネルギーの少ない個体ほど小さい
+ const slotCost=(card(a.mon.name).points||1)*8+a.mon.energy.length*4-
+   (isFossil(a.mon.name)?16:0);
+ return {score:60+dump-slotCost,useful:true,
+   reason:eggDying?'効果は薄いが手札を減らしてタマゴで引ける枚数を増やす'
+     :'効果は薄いが手札を減らしてモノマネケアする'};
 }
 function aiStadiumUseful(g,idx,a){
  const p=g.ps[idx],opp=g.ps[1-idx];
@@ -1174,23 +1226,38 @@ function aiRetreatEval(g,idx,a){
  const cur=Math.max(curRaw,0),nxt=Math.max(bestAttackScore(g,idx,a.target),0);
  const threat=oppThreat(g,idx),hp=hpLeft(g,idx,p.active);
  const activePts=card(p.active.name).points||1;
+ const cost=retreatCost(g,idx,p.active);
  if(p.active.name==='リーシャン'){
    // リーシャンは基本前に残す。勝機（ベンチで大きく殴れる）がある時だけにげる
    const win=nxt>=90&&cur<50;
    return {score:win?175+nxt/5:20,useful:win,
      reason:win?'リーシャンを下げてベンチで殴る勝機がある':'リーシャンは基本前に残す（勝機がある時だけにげる）'};
  }
- const preserve=activePts>=2&&cur<50&&nxt>0&&threat>=50; // 高ポイントを前に置いたまま殴れない
- const escape=hp<=threat&&hp<=60&&nxt>cur;                // このままだと倒される
- const weakFront=(cur<50||hp<=30)&&nxt>cur+30;            // 前が弱い／瀕死でベンチが強い
- const useful=curRaw<1000&&(preserve||escape||weakFront);
- if(!useful)return {score:Math.min(60,nxt-cur),useful:false,reason:'ベンチの打点と前の残りHPで判断（今はにげない）'};
- let score=178+Math.min(25,Math.max(0,nxt-cur)/4);
- if(preserve)score+=12;
- if(escape)score+=10;
- return {score:Math.min(215,score),useful:true,
-   reason:preserve?'殴れない高ポイントポケモンを下げて温存する'
-     :escape?'このままだと倒されるのでにげる':'ベンチの打点と前の残りHPで判断'};
+ /* にげる純益 = 打点差 − 逃げエネルギー代 + 倒される回避価値。
+    前が今殴れる（cur が大きい）ほど居座る価値があり、逃げエネを
+    捨ててまで交代するには打点差がそれを上回る必要がある。
+    例: フーパex前2エネ（シャドーバレット44）→メガヤミラミex（94）は
+    打点差50に対し逃げエネ2個分を捨てるので割に合わない。 */
+ const costPenalty=cost*28;
+ const dying=threat>0&&hp<=threat;               // 相手の次の打点で倒される
+ const dyingValue=dying?30+activePts*15:0;        // ポイント献上と個体の温存
+ // 殴れない高ポイントを前に置き続けると、倒された時の損が大きい
+ const preserve=(activePts>=3&&cur<30&&threat>=50)?20
+   :(activePts>=2&&cur<30&&threat>=80)?10:0;
+ const weakFront=cur<30?15:0;                     // 前が何もできない tempo 損
+ // 交代先がすぐ倒されて同じ以上のポイントを献上するなら割り引く
+ const targetHp=hpLeft(g,idx,a.target),targetPts=card(a.target.name).points||1;
+ const targetRisk=(threat>0&&targetHp<=threat&&targetPts>=activePts&&nxt<600)?25:0;
+ const net=(nxt-cur)-costPenalty+Math.max(dyingValue,preserve)+weakFront-targetRisk;
+ const useful=curRaw<1000&&nxt>0&&net>25;
+ if(!useful)return {score:Math.min(60,net),useful:false,
+   reason:cur>=40?'前が今殴れるので、逃げエネを捨ててまで交代しない'
+     :'打点差が逃げエネ代に見合わないので今はにげない'};
+ const score=Math.min(215,170+Math.min(40,net/2.5));
+ return {score,useful:true,
+   reason:dying?'このままだと倒されるので、逃げエネ代を払ってもにげる'
+     :preserve?'殴れない高ポイントポケモンを下げて温存する'
+     :'打点差が逃げエネ代を上回るので交代して殴る'};
 }
 const AI_TRAINER_SCORE={'博士の研究':170,'セレナの選択':168,'モノマネむすめ':168,'マーズ':158,'レッドカード':158,
  'モンスターボール':160,'カナリィ':160,'シトロン':160,'ルチア':160,'ハルカ':158,
@@ -1239,8 +1306,17 @@ function aiEvaluate(g,idx,a){
    const care=aiEmptySearchCareEval(g,idx,a);
    if(care){ev=care;break;}
    const useful=aiTrainerUseful(g,idx,a);
-   ev={score:useful?(AI_TRAINER_SCORE[a.card]||110):-999,useful,
-     reason:useful?'採用目的に合う局面':'効果が発揮されないので温存（無条件では使わない）'};break;}
+   let tscore=AI_TRAINER_SCORE[a.card]||110,treason='採用目的に合う局面';
+   // 手札2枚以下ではモノマネむすめで引き直すのが先（博士等を先に打つと
+   // 手札が増えてモノマネの差が消える）。キーカードを抱えている時は除く。
+   if(useful&&a.card==='モノマネむすめ'&&p.hand.length<=2){
+     const others=p.hand.filter(c=>c!=='モノマネむすめ');
+     const key=others.some(c=>(isPoke(c)&&card(c).evolvesFrom&&
+       mons(p).some(m=>baseName(m.name)===card(c).evolvesFrom))||
+       c==='ふしぎなアメ');
+     if(!key){tscore+=14;treason='手札が少ないのでモノマネむすめで引き直す';}}
+   ev={score:useful?tscore:-999,useful,
+     reason:useful?treason:'効果が発揮されないので温存（無条件では使わない）'};break;}
   case 'stadium':{
    const useful=aiStadiumUseful(g,idx,a);
    ev={score:useful?70:-999,useful,reason:useful?'自分の場に合う／相手のスタジアムを割る':'今出す価値が薄いので温存'};break;}
@@ -1253,18 +1329,33 @@ function aiEvaluate(g,idx,a){
    ev={score:useful?80:-999,useful,reason:useful?'スタジアム効果を使う':'今使う価値が薄い'};break;}
   case 'tool':{
    const useful=aiToolUseful(g,idx,a);
-   ev={score:useful?65+aiToolScore(g,idx,a):-999,useful,
-     reason:useful?'効果のある相手・場面':'効果が発揮されない付け先'};break;}
+   if(useful){
+     const dump=aiHandDumpValue(g,idx);
+     ev={score:65+aiToolScore(g,idx,a),useful,
+       reason:dump>=20?'付けて手札を減らす価値も大きい（タマゴ・モノマネケア）'
+         :'効果のある付け先で、手札も1枚減る'};}
+   else ev=aiToolDumpEval(g,idx,a)||
+     {score:-999,useful:false,reason:'効果が発揮されず、手札を減らす価値も小さいので温存'};
+   break;}
   case 'attach':{
    const need=energyNeedScore(g,idx,a.mon,p.zone);
-   let score=95+need*0.45;
+   let score=95+need*0.45,areason=need>30?'次のワザに必要なエネルギー'
+     :need>-80?'エネルギー付け先の必要度で選択':'付けても無駄になる';
    // 付けることでバトル場が倒せるようになるなら最優先級
+   let enablesKO=false,frontGain=0;
    if(p.active===a.mon&&p.zone){
      const before=bestAttackScore(g,idx,a.mon);
      a.mon.energy.push(p.zone);const after=bestAttackScore(g,idx,a.mon);a.mon.energy.pop();
-     if(before<1000&&after>=1000)score=190;}
-   ev={score,useful:need>-80,
-     reason:need>30?'次のワザに必要なエネルギー':need>-80?'エネルギー付け先の必要度で選択':'付けても無駄になる'};break;}
+     frontGain=Math.max(after,0)-Math.max(before,0);
+     if(before<1000&&after>=1000){score=190;enablesKO=true;}}
+   // 相手の次の打点で倒される前へ、今の打点が増えない付けをしても
+   // エネルギーごと失う（ベンチを育てる）。今殴れるようになる付けは除く。
+   // リーシャンはワザもにげるもエネルギー不要なので付け先にしない。
+   if(!enablesKO&&frontGain<=0&&p.active===a.mon&&oppThreat(g,idx)>0&&
+      hpLeft(g,idx,a.mon)<=oppThreat(g,idx)){
+     score-=35;areason='倒されそうな前よりベンチを育てる';}
+   if(a.mon.name==='リーシャン'){score-=40;areason='リーシャンにエネルギーは不要';}
+   ev={score,useful:need>-80,reason:areason};break;}
   case 'retreat': ev=aiRetreatEval(g,idx,a);break;
   case 'end': ev={score:0,useful:true,reason:'他に有効な手がなければ番を終わる'};break;
   default: ev={score:0,useful:false,reason:''};
@@ -1303,6 +1394,28 @@ function aiChoose(g,idx,actions){
        const after=bestAttackScore(g,idx,retreat.a.target);
        retreat.a.target.energy.pop();
        if(before<=0&&after>0)return attach.a;}
+     // 例外4: 前に付けると逃げ先以上の打点で殴れるなら、逃げエネを捨てる前に
+     // 付けを先にして判断し直す（例: メガヤミラミex前1エネ→付けて80点）。
+     // 前が相手の次の打点で倒される場合は付けたエネごと失うので除く（KOできる時を除く）。
+     const attachFront=useful.find(x=>x.a.type==='attach'&&x.a.mon===p.active);
+     if(attachFront&&p.zone&&p.active.name!=='リーシャン'){
+       const before=Math.max(bestAttackScore(g,idx,p.active),0);
+       p.active.energy.push(p.zone);
+       const after=Math.max(bestAttackScore(g,idx,p.active),0);
+       p.active.energy.pop();
+       const survives=hpLeft(g,idx,p.active)>oppThreat(g,idx);
+       if(after>before&&after>=targetScore&&after>=50&&(survives||after>=1000))
+         return attachFront.a;}
+     // 例外5: 前を進化させると逃げ先以上の打点で殴れるなら進化を先にする
+     // （進化で逃げコストが増える場合は、交代してから進化する方が得なので除く）
+     const evoFront=useful.find(x=>x.a.type==='evolve'&&x.a.mon===p.active);
+     if(evoFront&&p.active.name!=='リーシャン'&&
+        card(evoFront.a.card).retreat<=card(p.active.name).retreat){
+       const evoMon=Object.assign({},p.active,{name:evoFront.a.card});
+       const after=Math.max(bestAttackScore(g,idx,evoMon),0);
+       if(after>=targetScore&&after>=50&&
+          (hpLeft(g,idx,p.active)>oppThreat(g,idx)||after>=1000))
+         return evoFront.a;}
    }
    return top.a;
  }
@@ -1339,7 +1452,9 @@ function aiExplain(g,idx,actions,chosen){
    else if(chosen.type==='bench'&&chosen.card==='リーシャン')
      ret.reason+='（リーシャンを出してから判断）';
    else if(chosen.type==='attach')
-     ret.reason+='（逃げ先にエネルギーを付けてから判断）';
+     ret.reason+=chosen.mon===g.ps[idx].active
+       ?'（前にエネルギーを付けて殴れるか判断）'
+       :'（逃げ先にエネルギーを付けてから判断）';
  }
  // 選んだ手を先頭に、残りは評価の高い順（ワザの評価も見えるように）
  cands.sort((x,y)=>(y.chosen-x.chosen)||(y.score-x.score)||(x.phase-y.phase));
