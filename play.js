@@ -6,7 +6,7 @@ function seededRng(){rngState=(rngState+0x6D2B79F5)>>>0;let t=rngState;t=Math.im
 setRng(seededRng);
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json?v=20').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
+fetch('data/play-data.json?v=21').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
 
 /* 相手デッキは使用率トップ20からランダム。
    デッキ検索サイトの集計データ（6時間ごと更新）から現在の環境の
@@ -135,7 +135,7 @@ function doUndo(){
 }
 function renderSetup(){
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>isBasicPoke(x.c));
- $('#main').innerHTML=firstBannerHtml()+`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。バトル場に出すポケモンを選んでください</div>
+ $('#main').innerHTML=firstBannerHtml()+`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。あなたのエネルギー（次: ${esc(g.ps[0].nextZone||'?')}）。バトル場に出すポケモンを選んでください</div>
  ${handHtml()}
  <div class="actions">${basics.map(x=>`<button data-active="${x.i}">${esc(x.c)} をバトル場へ</button>`).join('')}</div>`;
  document.querySelectorAll('[data-active]').forEach(b=>b.onclick=()=>{
@@ -144,7 +144,7 @@ function renderSetup(){
 function renderSetupBench(){
  const activeName=g.ps[0].hand[setupSel.activeIdx];
  const basics=g.ps[0].hand.map((c,i)=>({c,i})).filter(x=>x.i!==setupSel.activeIdx&&isBasicPoke(x.c));
- $('#main').innerHTML=firstBannerHtml()+`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
+ $('#main').innerHTML=firstBannerHtml()+`<div class="prompt">相手のエネルギーは「${esc(oppEnergyLabel())}」。あなたのエネルギー（次: ${esc(g.ps[0].nextZone||'?')}）。バトル場: ${esc(activeName)}。ベンチに出すポケモンを選んでください（最大3匹）</div>
  <div class="actions">${basics.map(x=>`<button data-bench="${x.i}" ${setupSel.benchIdx.includes(x.i)?'style="background:#ffd94d;color:#111"':''}>${esc(x.c)}</button>`).join('')}</div>
  <button class="btn" id="go">この配置で開始</button>`;
  document.querySelectorAll('[data-bench]').forEach(b=>b.onclick=()=>{
@@ -189,7 +189,7 @@ function renderMain(){
  document.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{
    const a=actions[+b.dataset.i];pushUndo(a.label);recordAction(a,actions);applyAction(g,0,a);advance();});
  $('#undo').onclick=doUndo;
- $('#surrender').onclick=()=>{g.winner=1;g.record.push({type:'surrender'});renderResult();};
+ $('#surrender').onclick=()=>{g.winner=1;g._winnerLocked=true;g.record.push({type:'surrender'});renderResult();};
 }
 
 function aiThoughtHtml(){
@@ -204,7 +204,7 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:20,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:21,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   try{const all=loadUnsent();all.push(rec);

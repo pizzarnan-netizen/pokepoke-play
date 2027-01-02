@@ -12,7 +12,9 @@ function baseName(name){return name.replace(/（.*）$/,'');}
 function isEx(name){return /ex$/.test(baseName(name));}
 function typesOf(mon){const c=card(typeof mon==='string'?mon:mon.name);return c.types||[c.type];}
 function hasType(mon,t){return typesOf(mon).includes(t);}
-function isFossil(name){return baseName(name)==='ずがいのカセキ';}
+// 化石（グッズ扱いでベンチに出し、自分の番にトラッシュできる）。将来の化石追加はここへ足す。
+const FOSSILS=new Set(['ずがいのカセキ']);
+function isFossil(name){return FOSSILS.has(baseName(name));}
 function isBasicPoke(name){return isPoke(name)&&card(name).stage==='たね'&&!isFossil(name);}
 // ふしぎなアメ用: 中間進化がデータ未収録の系統（たね→2進化）
 const CANDY_BASE={'カメックス':'ゼニガメ','セグレイブ':'セビエ','パーモット':'パモ','サザンドラ':'モノズ','ゲンガー':'ゴース','フライゴンex':'ナックラー','トゲキッス':'トゲピー'};
@@ -44,7 +46,10 @@ function newGame(deckA,deckB,humanFirst){
   if(!p.hand.some(c=>isBasicPoke(c))){
    const bi=p.deck.findIndex(c=>isBasicPoke(c));
    if(bi>=0){const hi=Math.floor(rng()*p.hand.length);[p.hand[hi],p.deck[bi]]=[p.deck[bi],p.hand[hi]];shuffle(p.deck);}}
-  p.zone=pick(p.energyTypes);p.nextZone=pick(p.energyTypes);}
+  // 開始時に抽選するのは「次のエネルギー」予告（nextZone）だけ。
+  // 先攻1ターン目は発生なしで予告が残り、後攻1ターン目に予告分が発生する。
+  // 使われないまま上書きされる余分な抽選（旧zone）はしない。
+  p.zone=null;p.nextZone=pick(p.energyTypes);}
  return g;
 }
 function aiSetup(g,idx){const p=g.ps[idx];const basics=p.hand.filter(c=>isBasicPoke(c));
@@ -117,14 +122,19 @@ function checkKO(g){
      p.active=p.bench.splice(best,1)[0];p.active.cond=[];clearAttackEffects(p.active);p.active.movedTurn=g.turn;log(g,(owner===0?'あなた':'相手')+'は '+p.active.name+' をバトル場に出した');}}}
  }finally{g._checkingKO=false;}
 }
-function resolveWinner(g){if(g.winner!==null)return;
+// 同時きぜつの勝敗: 満たした勝利条件（3ポイント／相手の場ゼロ）の数が
+// 多い方の勝ち、同数なら引き分け。ダメージ処理が逐次でも（自傷・反撃・
+// ベンチ追加ダメージ等で後から条件が増えても）判定し直せるよう、
+// 確定済み（投了・ターン上限）でない限り毎回数え直して更新する。
+function resolveWinner(g){if(g._winnerLocked)return;
  if(g.phase==='setup')return;
  const cond=[0,0];
  for(let i=0;i<2;i++){if(g.ps[i].points>=3)cond[i]++;
   if(!g.ps[1-i].active&&!g.ps[1-i].bench.length)cond[i]++;}
- if(cond[0]&&cond[1]){g.winner=cond[0]===cond[1]?'draw':(cond[0]>cond[1]?0:1);
-  log(g,g.winner==='draw'?'引き分け':(g.winner===0?'あなたの勝ち':'相手の勝ち'));return;}
- for(let i=0;i<2;i++)if(cond[i]){g.winner=i;log(g,i===0?'あなたの勝ち':'相手の勝ち');return;}}
+ if(!cond[0]&&!cond[1])return;
+ const w=(cond[0]&&cond[1])?(cond[0]===cond[1]?'draw':(cond[0]>cond[1]?0:1)):(cond[0]?0:1);
+ if(g.winner!==w){g.winner=w;
+  log(g,w==='draw'?'引き分け':(w===0?'あなたの勝ち':'相手の勝ち'));}}
 // ワザダメージへの追加（サカキ等）と弱点。弱点+20はバトル場の対象のみで、
 // ベンチへの狙撃・追加ダメージには付かない（フーパ「デビルハンド」含む）。
 function attackBonus(g,idx,mon,target){
@@ -276,6 +286,63 @@ function runPendingContinuations(g){
   break;
  }
 }
+// フーパ「デビルハンド」: ランダム6回×20をヒットごとに処理する（simと統一）。
+// - 軽減（きせき／ツボツボex／dmgRed／若手調査員）とニャースのコインはヒットごと
+// - デバフはワザ全体で消費する（ヒットごとに引かない）
+// - 弱点+20はバトル場分に対してワザ全体で1回だけ（ベンチには付かない）。
+//   バトル場へ実際にダメージが通った場合のみ、軽減後の合計に加える
+// - サカキ／トゲキッス等のバトル場への加算も最初のバトル場ヒットに1回だけ
+// - ゴツゴツメットはバトル場ヒットごと、ジャイアントボムはバトル場への
+//   合計（弱点込み）120以上で80、カウンターは1回。反撃は合計して最後に受ける
+// - きぜつ判定は6回終わってから（倒れたポケモンも残りの抽選対象に入る）
+function doDevilishHands(g,idx,mon){
+ const p=g.ps[idx],opp=g.ps[1-idx];
+ const activeBefore=opp.active;
+ const activeHpBefore=activeBefore?hpLeft(g,1-idx,activeBefore):0;
+ let debuffLeft=mon.debuff||0;
+ // attackBonusからデバフ（別途消費）と弱点（最後に1回）を除いた加算分
+ let extra=0;
+ if(activeBefore){extra=attackBonus(g,idx,mon,activeBefore)+(mon.debuff||0);
+  if(weaknessOf(activeBefore)&&typesOf(mon).includes(weaknessOf(activeBefore)))extra-=20;}
+ let extraApplied=false,activeDealt=0,counter=0,namakoCountered=false;
+ for(let i=0;i<6;i++){
+  const list=mons(opp);if(!list.length)break;
+  const t=pick(list);const isActive=t===activeBefore;
+  let hit=20;
+  if(debuffLeft){const cut=Math.min(hit,debuffLeft);hit-=cut;debuffLeft-=cut;}
+  if(isActive&&!extraApplied){hit+=extra;extraApplied=true;}
+  if(!isActive&&((g.stadium&&g.stadium.name==='しずんだ神殿')||t.tool==='まもりのポンチョ'))hit=0;
+  if(t.name==='オドリドリ'&&isEx(mon.name))hit=0;
+  if(hit>0){
+   if(t.tool==='しんかのきせき'&&card(t.name).stage==='たね')hit-=20;
+   if(t.name==='ツボツボex')hit-=20;
+   if(t.dmgRed)hit-=t.dmgRed;
+   if(opp.flags.youngster&&card(t.name).stage==='たね')hit-=20;
+   if(t.name==='ニャース'&&coin()){log(g,'ニャースはダメージを受けなかった');hit=0;}
+  }
+  hit=Math.max(0,hit);
+  if(hit<=0){log(g,t.name+' にはダメージが通らなかった');continue;}
+  const hpBefore=hpLeft(g,1-idx,t);
+  t.dmg+=hit;
+  if(hpLeft(g,1-idx,t)<=0)t._koByAttack={attacker:mon,from:idx};
+  log(g,t.name+' に '+hit+'ダメージ（残りHP '+Math.max(0,hpLeft(g,1-idx,t))+'）');
+  if(isActive){activeDealt+=hit;
+   if(t.tool==='ゴツゴツメット')counter+=20;
+   if(t.name==='ナマコブシ'&&!namakoCountered&&hit>=hpBefore){counter+=50;namakoCountered=true;}}
+ }
+ if(activeBefore&&activeDealt>0&&weaknessOf(activeBefore)&&typesOf(mon).includes(weaknessOf(activeBefore))){
+  activeBefore.dmg+=20;activeDealt+=20;
+  if(hpLeft(g,1-idx,activeBefore)<=0)activeBefore._koByAttack={attacker:mon,from:idx};
+  log(g,activeBefore.name+' に弱点で +20ダメージ（残りHP '+Math.max(0,hpLeft(g,1-idx,activeBefore))+'）');
+  if(activeBefore.name==='ナマコブシ'&&!namakoCountered&&activeDealt>=activeHpBefore){counter+=50;namakoCountered=true;}
+ }
+ if(activeBefore&&activeDealt>0){
+  if(activeBefore.tool==='ジャイアントボム'&&activeDealt>=120)counter+=80;
+  if(activeBefore.counter)counter+=activeBefore.counter;
+ }
+ if(counter>0&&mons(p).includes(mon))dealDamage(g,idx,mon,counter,{ability:true});
+ else checkKO(g);
+}
 function doAttack(g,idx,mon,atk,targetMon){
  const p=g.ps[idx],opp=g.ps[1-idx];const eff=atk.effect||'';
  log(g,(idx===0?'あなた':'相手')+'の '+mon.name+' の '+atk.name);
@@ -302,9 +369,7 @@ function doAttack(g,idx,mon,atk,targetMon){
    const t=targetMon||opp.bench.slice().sort((a,b)=>hpLeft(g,1-idx,a)-hpLeft(g,1-idx,b))[0];
    if(t)dealDamage(g,1-idx,t,+mm[1],{attack:true,attacker:mon,from:idx});
  } else if(eff.includes('相手のポケモンをランダムに6回選び')){
-   // フーパ「デビルハンド」: 対象ごとに集計してからdealDamageへ。
-   // attackBonus側で弱点はバトル場のみに付き、ベンチには付かない。
-   const hits=new Map();for(let i=0;i<6;i++){const list=mons(opp);if(!list.length)break;const t=pick(list);hits.set(t,(hits.get(t)||0)+20);}for(const [t,d] of hits)dealDamage(g,1-idx,t,d,{attack:true,attacker:mon,from:idx});
+   doDevilishHands(g,idx,mon);
  } else if(eff.includes('相手のベンチポケモンを1匹選び、バトルポケモンと入れ替える。入れ替えた場合')){
    const t=targetMon&&opp.bench.includes(targetMon)?targetMon:opp.bench[0];
    if(t&&t.tool==='クリアヴェール')log(g,'クリアヴェールでワザの効果を受けない');
@@ -506,7 +571,8 @@ function useTrainer(g,idx,name,target){
     if(healed&&coin()&&p.hand.length<10){p.hand.push('当たりつきアイス');g._keepCard=true;}break;}
   case 'イリマ': {const t=target;if(t){const wasActive=p.active===t;
     if(wasActive)p.active=null;else p.bench=p.bench.filter(m=>m!==t);
-    for(const c of [t.name,...t.stack]){if(p.hand.length<10)p.hand.push(c);else p.discard.push(c);}if(t.tool)p.discard.push(t.tool);
+    // 手札上限を超える対象は選べない（trainerTargetsで除外済み）ので全て手札へ
+    p.hand.push(t.name,...t.stack);if(t.tool)p.discard.push(t.tool);
     p.discardEnergy.push(...t.energy);checkKO(g);}break;}
   case 'フトゥー博士': {const t=target;if(t){const wasActive=p.active===t;
     if(wasActive)p.active=null;else p.bench=p.bench.filter(m=>m!==t);
@@ -565,7 +631,10 @@ function trainerTargets(g,idx,name){
   case 'エリカ': return mons(p).filter(m=>hasType(m,'草')&&m.dmg>0);
   case 'リーリエ': return mons(p).filter(m=>card(m.name).stage==='2進化'&&m.dmg>0);
   case 'ポケモンセンターのお姉さん': return mons(p).filter(m=>m.dmg>0||m.cond.length);
-  case 'イリマ': return mons(p).filter(m=>hasType(m,'無色')&&m.dmg>0);
+  // イリマ: 使用で手札が1枚減り、進化の土台込みで戻る枚数が増える。
+  // 手札上限10を超える対象は選べない（対象が無ければ使用不可になる）。
+  case 'イリマ': return mons(p).filter(m=>hasType(m,'無色')&&m.dmg>0&&
+    p.hand.length-1+(1+m.stack.length)<=10);
   case 'フトゥー博士': return mons(p).filter(m=>FUTURE.includes(baseName(m.name)));
   case 'そうじゅくエキス': return mons(p).filter(m=>hasType(m,'草')&&canEvolve(g,idx,m));
   case 'ミクリ': return mons(p).filter(m=>hasType(m,'水')&&maxHp(g,idx,m)<=50);
@@ -588,11 +657,14 @@ function trainerUsable(g,idx,name){
   // AIの空打ちはモノマネケア条件を満たす時だけ有用と評価する（aiEmptySearchCareEval）。
   case 'モンスターボール': case 'カナリィ': case 'シトロン':
   case 'ルチア': case 'ハルカ': return p.deck.length>0;
+  // 当たりつきアイス: 回数制限なし（手札に戻れば何回でも使える）。ダメージ条件のみ。
   case '当たりつきアイス': return !!(p.active&&p.active.dmg>0);
   case 'フレイムパッチ': return !!(p.active&&hasType(p.active,'炎')&&p.discardEnergy.includes('炎'));
   case 'ぎんいろのはね': return !!(p.active&&baseName(p.active.name)==='ルギアex'&&p.discardEnergy.filter(e=>e==='水').length>=2);
   case 'エレメンタルつけかえ': return !!(p.active&&p.bench.some(m=>m.energy.some(e=>['炎','水','雷'].includes(e))));
-  case 'スピーダー': return !!(p.active&&p.bench.length&&retreatCost(g,idx,p.active)>0);
+  // スピーダー: ベンチが無い／にげるコスト0でも空打ちできる（バトルポケモンがいれば可）。
+  // AIが無駄打ちしないよう、AI側の有用判定（aiTrainerUseful）は従来どおり厳しめ。
+  case 'スピーダー': return !!p.active;
   case 'アカギ': case 'グリーンの挑発': case 'ナツメ': case 'むしよけスプレー':
   case 'エリカ': case 'リーリエ': case 'ポケモンセンターのお姉さん':
   case 'イリマ': case 'フトゥー博士':
@@ -647,7 +719,7 @@ function legalActions(g,idx){
  // ベンチに出す（ずがいのカセキはグッズ。グッズ封じ中は出せない）
  if(p.bench.length<3)for(const c of [...new Set(p.hand)]){
    if(isBasicPoke(c))out.push({type:'bench',card:c,label:c+' をベンチに出す'});
-   else if(isFossil(c)&&!p.itemLock)out.push({type:'bench',card:c,label:'ずがいのカセキ をベンチに出す'});}
+   else if(isFossil(c)&&!p.itemLock)out.push({type:'bench',card:c,label:c+' をベンチに出す'});}
  // 進化
  for(const c of [...new Set(p.hand)])if(isPoke(c)&&card(c).evolvesFrom)
    for(const mon of mons(p))if(baseName(mon.name)===card(c).evolvesFrom&&canEvolve(g,idx,mon))
@@ -675,7 +747,7 @@ function legalActions(g,idx){
    }}
  // 化石は自分の番にいつでもトラッシュできる
  for(const mon of mons(p))if(isFossil(mon.name))
-   out.push({type:'fossilTrash',mon,label:'ずがいのカセキをトラッシュする'});
+   out.push({type:'fossilTrash',mon,label:mon.name+'をトラッシュする'});
  // 特性
  out.push(...abilityActions(g,idx));
  // スタジアム効果
@@ -734,7 +806,9 @@ function applyAction(g,idx,action){
  else if(action.type==='stadium'){p.hand.splice(p.hand.indexOf(action.card),1);
    if(g.stadium)g.ps[g.stadium.owner].discard.push(g.stadium.name);
    g.stadium={name:action.card,owner:idx};p.usedStadium=true;
-   g.ps[0].flags.stadiumUsed=false;g.ps[1].flags.stadiumUsed=false;
+   // スタジアム効果の使用済み（flags.stadiumUsed）はリセットしない。
+   // 効果を使った後に新しいスタジアムを出しても同ターンに再使用できない。
+   // 相手は自分の番の開始（startTurnのflagsリセット）で使えるようになる。
    log(g,'スタジアム '+action.card+' を出した');checkKO(g);}
  else if(action.type==='stadiumEffect'){p.flags.stadiumUsed=true;
    if(g.stadium.name==='あまくかおる森')searchRandom(g,p,c=>isBasicPoke(c)&&hasType(c,'草'),1);
@@ -748,7 +822,7 @@ function applyAction(g,idx,action){
    if(p.active===mon)p.active=null;else p.bench=p.bench.filter(m=>m!==mon);
    p.discard.push(mon.name,...mon.stack);if(mon.tool)p.discard.push(mon.tool);
    p.discardEnergy.push(...mon.energy);mon.energy=[];
-   log(g,'ずがいのカセキをトラッシュした');checkKO(g);}
+   log(g,mon.name+'をトラッシュした');checkKO(g);}
  else if(action.type==='ability')useAbility(g,idx,action.mon,action.target);
  else if(action.type==='retreat'){const cost=retreatCost(g,idx,p.active);
    discardEnergy(g,idx,p.active,cost);p.retreated=true;
@@ -764,6 +838,8 @@ function startTurn(g,idx){
  for(const pl of g.ps)for(const m of mons(pl))m._koByAttack=null;
  draw(g,p,1); // 先攻1ターン目もドローする（制限はエネルギー付けのみ）
  const noEnergy=(g.turn===0&&idx===g.first);
+ // 先攻1ターン目: 発生なし・予告（nextZone）は次の自分の番用に残す。
+ // それ以外（後攻1ターン目含む）: 予告分が発生し、新しい予告を抽選する。
  if(!noEnergy){p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);}else p.zone=null;
  log(g,'--- '+(idx===0?'あなた':'相手')+'の番（'+p.turns+'ターン目）'+(noEnergy?'エネルギーなし（先攻1ターン目）':'エネルギー: '+p.zone)+' ---');
  // ねむり回復コインはポケモンチェック（番の終わり）のみ。番の開始では振らない
@@ -816,7 +892,7 @@ function endTurn(g,idx){
  if(g.winner!==null)return;
  if(g.pending){g._nextTurn=1-idx;return;}
  g.turn++;
- if(g.turn>=30){g.winner='draw';log(g,'30ターン経過で引き分け');return;}
+ if(g.turn>=30){g.winner='draw';g._winnerLocked=true;log(g,'30ターン経過で引き分け');return;}
  startTurn(g,1-idx);
 }
 
