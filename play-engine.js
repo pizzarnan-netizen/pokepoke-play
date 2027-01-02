@@ -1108,7 +1108,13 @@ function aiTrainerUseful(g,idx,a){
     if(!a.target)return false;
     const amount={'エリカ':50,'リーリエ':60,'ポケモンセンターのお姉さん':30}[name];
     const threat=oppThreat(g,idx);
-    return a.target.dmg>=30||
+    // v26: 回復で残ダメ0→アカギ対象外化。サポート渋滞時/負け直結時は
+    // 小さい回復でも切る（research_v26.md）
+    const supQueue=p.hand.filter(c=>card(c).kind==='サポート').length;
+    const clearCyrus=name==='ポケモンセンターのお姉さん'&&
+      p.bench.includes(a.target)&&a.target.dmg>0&&a.target.dmg<=30&&
+      (supQueue>=2||g.ps[1-idx].points+(card(a.target.name).points||1)>=3);
+    return a.target.dmg>=30||clearCyrus||
       (hpLeft(g,idx,a.target)<=threat&&hpLeft(g,idx,a.target)+amount>threat)||
       (name==='ポケモンセンターのお姉さん'&&a.target.cond.length>0);}
   case 'サカキ': case 'コルニ': case 'カンナ': case 'シトロンのリュック': {
@@ -1221,6 +1227,12 @@ function aiToolScore(g,idx,a){
    if(p.hand.some(c=>c!==a.card&&card(c).kind==='どうぐ'&&
       aiToolUseful(g,idx,{card:c,mon:a.mon})))sc-=20;
  }
+ // v26: どうぐ総数キャップ（グズマケア）。場に2つ以上ある状態での
+ // 追加装着は抑制（どうぐ数で打点が伸びる構築は除く）
+ const toolsInPlay=mons(p).filter(m=>m.tool).length;
+ const toolScaling=mons(p).some(m=>card(m.name).attacks.some(atk=>
+   /どうぐ.*数/.test(atk.effect||'')));
+ if(toolsInPlay>=2&&!toolScaling&&p.hand.length<7)sc-=25;
  if(a.card==='クリアヴェール'&&p.active===a.mon)sc+=20;
  if(a.card==='まもりのポンチョ'&&p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.mon.name)))sc+=20;
  return sc;
@@ -1408,7 +1420,14 @@ function aiEvaluate(g,idx,a){
       p.hand.some(c=>isPoke(c)&&card(c).evolvesFrom===baseName(a.card))&&
       !p.bench.some(m=>(card(m.name).points||1)===1&&retreatCost(g,idx,m)<=1)){
      useful=false;reason='脆い進化元だけのベンチにしない（ナツメ引き先の壁がない）';}
-   if(a.card==='リーシャン')reason='グッズ封じの壁として前に出す準備';
+   // v22: 相手のベンチ参照打点（クリスタルワルツ等）への非展開。
+   // 自ベンチを増やすと相手打点が20上がり確定数を跨ぐ場合は置かない。
+   if(useful&&!a.useAbility&&p.active&&p.hand.length<7){
+     const oppScaling=mons(g.ps[1-idx]).some(m=>(card(m.name).attacks||[])
+       .some(at=>String(at.effect||'').includes('ベンチポケモンの数')));
+     if(oppScaling&&threat<hpLeft(g,idx,p.active)&&hpLeft(g,idx,p.active)<=threat+20){
+       useful=false;reason='相手のベンチ参照打点が確定数を跨ぐので展開しない';}}
+   if(a.card==='リーシャン'&&useful)reason='グッズ封じの壁として前に出す準備';
    else if(a.useAbility&&useful)reason='特性を今使うために出す';
    ev={score:85+card(a.card).hp/10+(a.card==='リーシャン'?45:0)+(a.useAbility?55:0),useful,reason};break;}
   case 'fossilTrash':{

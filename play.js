@@ -6,7 +6,7 @@ function seededRng(){rngState=(rngState+0x6D2B79F5)>>>0;let t=rngState;t=Math.im
 setRng(seededRng);
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json?v=21').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
+fetch('data/play-data.json?v=22').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
 
 /* 相手デッキは使用率トップ20からランダム。
    デッキ検索サイトの集計データ（6時間ごと更新）から現在の環境の
@@ -204,7 +204,7 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:21,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:22,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   try{const all=loadUnsent();all.push(rec);
