@@ -64,7 +64,7 @@ function retreatCost(g,idx,mon){let c=card(mon.name).retreat;
  if(mon.tool==='小さなふうせん'&&card(mon.name).stage==='たね')c-=1;
  if(mon.tool==='ウォーターボート'&&hasType(mon,'水'))c-=1;
  if(g.stadium&&g.stadium.name==='ふしぎな広場'&&hasType(mon,'超'))c-=2;
- if(g.ps[idx].bench.some(m=>m.name==='オトシドリ')&&hasType(mon,'悪'))c-=1;
+ if(hasType(mon,'悪'))c-=g.ps[idx].bench.filter(m=>m.name==='オトシドリ').length;
  if(g.ps[idx].flags.speeder)c-=1;
  return Math.max(0,c);}
 function discardEnergy(g,idx,mon,n,type){let removed=0;
@@ -97,7 +97,7 @@ function checkKO(g){
       const koBy=mon._koByAttack;mon._koByAttack=null;
       if(wasActive)p.active=null;else p.bench=p.bench.filter(m=>m!==mon);
       p.discard.push(mon.name,...mon.stack);if(mon.tool)p.discard.push(mon.tool);
-      p.discardEnergy.push(...mon.energy);
+      p.discardEnergy.push(...mon.energy);mon.energy=[]; // 二重計上防止
       const pts=card(mon.name).points||1;g.ps[1-owner].points+=pts;
       log(g,mon.name+' きぜつ（'+(1-owner===0?'あなた':'相手')+' +'+pts+'pt）');
       // ワザのダメージできぜつした場合のみ発動（どく・やけど・自傷・特性では発動しない）
@@ -158,6 +158,7 @@ function dealDamage(g,owner,mon,amount,opts){
  if((opts.attack||opts.ability)&&g.stadium&&g.stadium.name==='しずんだ神殿'&&g.ps[owner].bench.includes(mon)&&opts.from!==owner){return 0;}
  if((opts.attack||opts.ability)&&mon.tool==='まもりのポンチョ'&&g.ps[owner].bench.includes(mon)){return 0;}
  let amt=amount;
+ if(opts.attack&&amt<=0)return 0; // 0ダメージのワザに弱点・加算は乗らない
  if(opts.attack&&opts.attacker&&!opts.noBonus)amt+=attackBonus(g,opts.from,opts.attacker,mon);
  if(amt<=0)return 0;
  if(opts.attack){if(mon.tool==='しんかのきせき'&&card(mon.name).stage==='たね')amt-=20;
@@ -214,7 +215,10 @@ function attackDamageCalc(g,idx,mon,atk,target,raw){
    if(mon.energy.filter(e=>e===mm[1]).length>=((atk.cost[mm[1]]||0)+ +mm[2]))dmg+=+mm[3];}
  if((mm=eff.match(/おたがいのバトルポケモンのエネルギーが5個以上なら、(\d+)ダメージ追加/))&&opp.active&&mon.energy.length+opp.active.energy.length>=5)dmg+=+mm[1];
  if(eff.includes('前の相手の番に、自分の悪ポケモンがワザのダメージできぜつしていたなら、80ダメージ追加')&&g.revenge[idx])dmg+=80;
- if(eff.includes('その中のトレーナーズの枚数×40ダメージ'))dmg=opp.hand.filter(c=>!isPoke(c)).length*40;
+ if(eff.includes('その中のトレーナーズの枚数×40ダメージ'))
+   // 実行時のみ実枚数。評価・表示では相手手札の中身を見ず期待値
+   // （手札1枚あたりトレーナーズ約0.4枚として16ダメージ）。
+   dmg=raw?opp.hand.filter(c=>!isPoke(c)).length*40:opp.hand.length*16;
  if(eff.includes('トラッシュしたエネルギーの数×50ダメージ'))dmg=mon.energy.filter(e=>e==='炎'||e==='雷').length*50;
  if(eff.includes('相手のポケモンをランダムに6回選び'))dmg=0;
  if(eff.includes('相手のベンチポケモン1匹に')&&!eff.includes('にも'))dmg=0;
@@ -331,7 +335,9 @@ function doAttack(g,idx,mon,atk,targetMon){
  else if(eff.includes('エネルギーをすべてトラッシュ')&&!eff.includes('水エネルギー'))
    discardEnergy(g,idx,mon,99);
  if((mm=eff.match(/このポケモンから(.+?)エネルギーを(\d+)個トラッシュ/)))discardEnergy(g,idx,mon,+mm[2],mm[1]);
- if(eff.includes('エネルギーをランダムに1個トラッシュ'))discardEnergy(g,idx,mon,1);
+ if(eff.includes('エネルギーをランダムに1個トラッシュ')&&mon.energy.length){
+   const i=Math.floor(Math.random()*mon.energy.length);
+   p.discardEnergy.push(mon.energy.splice(i,1)[0]);}
  if(eff.includes('次の相手の番、相手は手札からグッズを出して使えない'))opp.itemLock=true;
  // 相手バトルポケモンへのワザ効果（クリアヴェールで防がれる。きぜつして交代した先には付かない）
  const effTarget=(opp.active&&opp.active===beforeActive&&beforeActive.tool!=='クリアヴェール')?opp.active:null;
@@ -398,7 +404,7 @@ function evolveMon(g,idx,mon,newName){
  log(g,old+' → '+newName+' に進化');
  const pl=g.ps[idx];
  // 任意の進化時特性（ゲコガシラ複製・リザード加速）
- if(newName==='ゲコガシラ'&&pl.bench.length<3&&pl.deck.includes('ゲコガシラ')){
+ if(newName==='ゲコガシラ'&&pl.bench.length<3&&(idx===0&&!g._aiVsAi||pl.deck.includes('ゲコガシラ'))){
   const doCopy=()=>{const i=pl.deck.indexOf('ゲコガシラ');if(i<0||pl.bench.length>=3)return;
    pl.deck.splice(i,1);pl.bench.push(newMon('ゲコガシラ',g.turn));shuffle(pl.deck);log(g,'ゲコガシラをベンチに出した');};
   if(idx===0&&!g._aiVsAi&&!g.pending)
@@ -459,7 +465,7 @@ function useTrainer(g,idx,name,target){
   case 'シトロン': searchRandom(g,p,c=>['レアコイル','エレザード','シトロンのリュック'].includes(c),2);break;
   case 'ハルカ': {const got=searchRandom(g,p,c=>isPoke(c)&&!isFossil(c),2);
     const returnOne=()=>{
-      const pokes=[...new Set(p.hand.filter(c=>isPoke(c)))];if(!pokes.length)return;
+      const pokes=[...new Set(p.hand.filter(c=>isPoke(c)&&!isFossil(c)))];if(!pokes.length)return;
       if(idx===0&&!g._aiVsAi){
         g.pending={kind:'choice',player:0,prompt:'山札にもどすポケモンを選んでください',
           options:pokes.map(c=>({label:c,apply:()=>{p.hand.splice(p.hand.indexOf(c),1);p.deck.push(c);shuffle(p.deck);}}))};
@@ -476,9 +482,9 @@ function useTrainer(g,idx,name,target){
   case 'レッドカード': opp.deck.push(...opp.hand);opp.hand=[];shuffle(opp.deck);draw(g,opp,3);break;
   case 'セレナの選択': {const top=p.deck.slice(-3);if(!top.length)break;
     if(idx===0&&!g._aiVsAi){g.pending={kind:'choice',player:0,prompt:'手札に加えるカードを選んでください',
-      options:top.map(c=>({label:c,apply:()=>{p.deck.splice(p.deck.indexOf(c),1);if(p.hand.length<10)p.hand.push(c);shuffle(p.deck);}}))};}
+      options:top.map(c=>({label:c,apply:()=>{if(p.hand.length<10){p.deck.splice(p.deck.indexOf(c),1);p.hand.push(c);}shuffle(p.deck);}}))};}
     else{const c=top.slice().sort((a,b)=>cardKeepScore(g,idx,b)-cardKeepScore(g,idx,a))[0];
-      if(c){p.deck.splice(p.deck.indexOf(c),1);if(p.hand.length<10)p.hand.push(c);shuffle(p.deck);}}
+      if(c&&p.hand.length<10){p.deck.splice(p.deck.indexOf(c),1);p.hand.push(c);shuffle(p.deck);}}
     break;}
   case 'アカギ': case 'グリーンの挑発': {const t=target||opp.bench[0];if(t)switchActive(g,1-idx,t);break;}
   case 'ナツメ': case 'むしよけスプレー': {
@@ -584,15 +590,17 @@ function trainerUsable(g,idx,name){
   case 'ルチア': case 'ハルカ': return p.deck.length>0;
   case '当たりつきアイス': return !!(p.active&&p.active.dmg>0);
   case 'フレイムパッチ': return !!(p.active&&hasType(p.active,'炎')&&p.discardEnergy.includes('炎'));
-  case 'ぎんいろのはね': return !!(p.active&&baseName(p.active.name)==='ルギアex'&&p.discardEnergy.includes('水'));
+  case 'ぎんいろのはね': return !!(p.active&&baseName(p.active.name)==='ルギアex'&&p.discardEnergy.filter(e=>e==='水').length>=2);
   case 'エレメンタルつけかえ': return !!(p.active&&p.bench.some(m=>m.energy.some(e=>['炎','水','雷'].includes(e))));
   case 'スピーダー': return !!(p.active&&p.bench.length&&retreatCost(g,idx,p.active)>0);
   case 'アカギ': case 'グリーンの挑発': case 'ナツメ': case 'むしよけスプレー':
   case 'エリカ': case 'リーリエ': case 'ポケモンセンターのお姉さん':
-  case 'イリマ': case 'フトゥー博士': case 'そうじゅくエキス': case 'ミクリ':
+  case 'イリマ': case 'フトゥー博士':
   case 'フィールドブロアー': case 'チリ': case 'ミツル': case 'オーリム博士':
   case 'エレキジェネレーター':
     return trainerTargets(g,idx,name).length>0;
+  case 'そうじゅくエキス': case 'ミクリ':
+    return p.deck.length>0&&trainerTargets(g,idx,name).length>0;
   default: return true;
  }
 }
@@ -665,11 +673,14 @@ function legalActions(g,idx){
      for(const t of trainerTargets(g,idx,c))
        out.push({type:'trainer',card:c,target:t,label:c+(t&&t.name?' → '+t.name:t==='stadium'?' → スタジアム':'')+' を使う'});
    }}
+ // 化石は自分の番にいつでもトラッシュできる
+ for(const mon of mons(p))if(isFossil(mon.name))
+   out.push({type:'fossilTrash',mon,label:'ずがいのカセキをトラッシュする'});
  // 特性
  out.push(...abilityActions(g,idx));
  // スタジアム効果
  if(g.stadium&&!p.flags.stadiumUsed){
-   if(g.stadium.name==='あまくかおる森'&&p.hand.length<10&&p.deck.some(c=>isBasicPoke(c)&&hasType(c,'草')))
+   if(g.stadium.name==='あまくかおる森'&&p.hand.length<10&&p.deck.length>0)
      out.push({type:'stadiumEffect',label:'あまくかおる森: 草のたねを手札に加える'});
    if(g.stadium.name==='にじいろの洞窟'&&p.zone&&!p.attached&&!(g.turn===0&&idx===g.first))
      out.push({type:'stadiumEffect',label:'にじいろの洞窟: エネルギーを出し直す'});}
@@ -685,7 +696,8 @@ function legalActions(g,idx){
      if(eff.includes('相手のポケモン1匹に130ダメージ'))
        for(const t of mons(opp))out.push({type:'attack',atk,target:t,label:'ワザ '+atk.name+' → '+t.name});
      else if(/相手のベンチポケモン1匹に\d+ダメージ/.test(eff)&&!eff.includes('にも')){
-       if(opp.bench.length)for(const t of opp.bench)out.push({type:'attack',atk,target:t,label:'ワザ '+atk.name+' → '+t.name});}
+       if(opp.bench.length)for(const t of opp.bench)out.push({type:'attack',atk,target:t,label:'ワザ '+atk.name+' → '+t.name});
+       else out.push({type:'attack',atk,label:'ワザ '+atk.name+'（ベンチなし）'});}
      else if(/相手のベンチポケモン1匹にも\d+ダメージ/.test(eff)&&opp.bench.length)
        for(const t of opp.bench)out.push({type:'attack',atk,target:t,label:'ワザ '+atk.name+'（ベンチは '+t.name+'）'});
      else if(eff.includes('相手のベンチポケモンを1匹選び、バトルポケモンと入れ替える')&&opp.bench.length)
@@ -726,12 +738,17 @@ function applyAction(g,idx,action){
    log(g,'スタジアム '+action.card+' を出した');checkKO(g);}
  else if(action.type==='stadiumEffect'){p.flags.stadiumUsed=true;
    if(g.stadium.name==='あまくかおる森')searchRandom(g,p,c=>isBasicPoke(c)&&hasType(c,'草'),1);
-   if(g.stadium.name==='にじいろの洞窟'){p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);log(g,'エネルギーは '+p.zone+' になった');}}
+   if(g.stadium.name==='にじいろの洞窟'){if(p.zone)p.discardEnergy.push(p.zone);p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);log(g,'エネルギーは '+p.zone+' になった');}}
  else if(action.type==='trainer'){const kind=card(action.card).kind;
    p.hand.splice(p.hand.indexOf(action.card),1);
    if(kind==='サポート')p.usedSupporter=true;
    g._keepCard=false;useTrainer(g,idx,action.card,action.target);
    if(!g._keepCard)p.discard.push(action.card);}
+ else if(action.type==='fossilTrash'){const mon=action.mon;
+   if(p.active===mon)p.active=null;else p.bench=p.bench.filter(m=>m!==mon);
+   p.discard.push(mon.name,...mon.stack);if(mon.tool)p.discard.push(mon.tool);
+   p.discardEnergy.push(...mon.energy);mon.energy=[];
+   log(g,'ずがいのカセキをトラッシュした');checkKO(g);}
  else if(action.type==='ability')useAbility(g,idx,action.mon,action.target);
  else if(action.type==='retreat'){const cost=retreatCost(g,idx,p.active);
    discardEnergy(g,idx,p.active,cost);p.retreated=true;
@@ -745,7 +762,7 @@ function startTurn(g,idx){
  p.usedSupporter=false;p.usedStadium=false;p.attached=false;p.retreated=false;
  p.flags={}; // 若手調査員等のフラグは自分の次の番の開始で切れる（相手の番の間だけ有効）
  for(const pl of g.ps)for(const m of mons(pl))m._koByAttack=null;
- if(!(g.turn===0&&idx===g.first)){draw(g,p,1);}
+ draw(g,p,1); // 先攻1ターン目もドローする（制限はエネルギー付けのみ）
  const noEnergy=(g.turn===0&&idx===g.first);
  if(!noEnergy){p.zone=p.nextZone;p.nextZone=pick(p.energyTypes);}else p.zone=null;
  log(g,'--- '+(idx===0?'あなた':'相手')+'の番（'+p.turns+'ターン目）'+(noEnergy?'エネルギーなし（先攻1ターン目）':'エネルギー: '+p.zone)+' ---');
@@ -756,7 +773,7 @@ function endTurn(g,idx){
  if(!p.attached&&p.zone&&!(g.turn===0&&idx===g.first))p.discardEnergy.push(p.zone);
  // 番の終わり効果（自分の番の終わりのもの）
  if(p.active&&['エンテイex','スイクンex','ライコウex'].includes(p.active.name))draw(g,p,1);
- if(p.turns===1){const z=mons(p).find(m=>m.name==='ゼラオラ');if(z)z.energy.push('雷');}
+ if(p.turns===1){for(const z of mons(p))if(z.name==='ゼラオラ')z.energy.push('雷');}
  if(g.stadium&&g.stadium.name==='いやしの海辺')
    for(const m of mons(p))if(m.energy.includes('水'))m.dmg=Math.max(0,m.dmg-20);
  if(g.stadium&&g.stadium.name==='ハイキングコース')while(p.hand.length<3&&p.deck.length)draw(g,p,1);
@@ -765,15 +782,16 @@ function endTurn(g,idx){
  // ダークライ「ナイトメア」: おたがいの番の終わり、ポケモンチェック前
  for(const owner of [idx,1-idx]){
    const foe=g.ps[1-owner];
-   if(foe.active&&foe.active.cond.includes('ねむり')&&mons(g.ps[owner]).some(m=>m.name==='ダークライ'))
-     dealDamage(g,1-owner,foe.active,20,{ability:true,from:owner});}
+   const nDark=mons(g.ps[owner]).filter(m=>m.name==='ダークライ').length;
+   if(foe.active&&foe.active.cond.includes('ねむり')&&nDark)
+     dealDamage(g,1-owner,foe.active,20*nDark,{ability:true,from:owner});}
  // ポケモンチェック
  // フライゴンex「Sand Slammer」: チェック時、両者の番終わり
  for(const owner of [idx,1-idx]){
    const pl=g.ps[owner];
    if(pl.active&&pl.active.name==='フライゴンex')
      for(const t of mons(g.ps[1-owner]).slice())dealDamage(g,1-owner,t,10,{ability:true,from:owner});}
- for(let owner=0;owner<2;owner++){const pl=g.ps[owner];
+ for(const owner of [idx,1-idx]){const pl=g.ps[owner];
    if(pl.active){
      if(pl.active.cond.includes('どく'))dealDamage(g,owner,pl.active,10,{});
      if(pl.active&&pl.active.cond.includes('やけど')){dealDamage(g,owner,pl.active,20,{});
@@ -797,7 +815,9 @@ function endTurn(g,idx){
  checkKO(g);
  if(g.winner!==null)return;
  if(g.pending){g._nextTurn=1-idx;return;}
- g.turn++;startTurn(g,1-idx);
+ g.turn++;
+ if(g.turn>=30){g.winner='draw';log(g,'30ターン経過で引き分け');return;}
+ startTurn(g,1-idx);
 }
 
 function stateSummary(g,idx){
@@ -1315,6 +1335,15 @@ function aiEvaluate(g,idx,a){
    if(a.card==='リーシャン')reason='グッズ封じの壁として前に出す準備';
    else if(a.useAbility&&useful)reason='特性を今使うために出す';
    ev={score:85+card(a.card).hp/10+(a.card==='リーシャン'?45:0)+(a.useAbility?55:0),useful,reason};break;}
+  case 'fossilTrash':{
+   const benchFull=p.bench.length>=3&&p.bench.includes(a.mon);
+   const handBasic=p.hand.some(c=>isPoke(c)&&card(c).stage==='たね'&&!isFossil(c)
+     &&!mons(p).some(m=>m.name===c));
+   const activeSwap=p.active===a.mon&&p.bench.some(m=>bestAttackScore(g,idx,m)>0);
+   const useful=(benchFull&&handBasic)||activeSwap;
+   ev={score:useful?120:-999,useful,
+     reason:useful?'化石をトラッシュして枠/前を空ける':'化石はまだ場に残す'};
+   break;}
   case 'trainer':{
    if(a.card==='ふしぎなアメ'){ev=aiEvolveEval(g,idx,a.target.mon,a.target.card,true);break;}
    if(a.card==='そうじゅくエキス'||a.card==='ミクリ'){
@@ -1461,7 +1490,7 @@ function aiChoose(g,idx,actions){
 }
 
 /* AIの候補手と評価（表示・記録用。aiChooseと同じ aiEvaluate を使う） */
-const AI_PHASE={ability:1,evolve:2,bench:3,retreat:4,trainer:5,stadium:6,stadiumEffect:7,tool:8,attach:9,attack:10,end:11};
+const AI_PHASE={ability:1,evolve:2,bench:3,fossilTrash:3,retreat:4,trainer:5,stadium:6,stadiumEffect:7,tool:8,attach:9,attack:10,end:11};
 function aiCandidate(g,idx,a,chosen){
  const ev=aiEvaluate(g,idx,a);
  // 表示用ラベル: 選ばれなかった手札のカード名は伏せる（手札が透けないように）
@@ -1473,8 +1502,11 @@ function aiCandidate(g,idx,a,chosen){
   else if(a.type==='tool')publicLabel='どうぐを '+a.mon.name+' につける（手札）';
   else if(a.type==='stadium')publicLabel='スタジアムを出す（手札）';
  }
+ // 未選択手の理由は手札・山札の中身が漏れるため汎用文にする
+ const publicReason=chosen?ev.reason:
+   (ev.useful?'候補として評価':'今は見送りと評価');
  return {label:a.label,publicLabel,type:a.type,phase:AI_PHASE[a.type]||99,
-   score:ev.score,useful:ev.useful,reason:ev.reason,chosen:!!chosen};
+   score:ev.score,useful:ev.useful,reason:ev.reason,publicReason,chosen:!!chosen};
 }
 function aiExplain(g,idx,actions,chosen){
  aiPrepare(g,idx,actions);

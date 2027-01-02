@@ -6,7 +6,7 @@ function seededRng(){rngState=(rngState+0x6D2B79F5)>>>0;let t=rngState;t=Math.im
 setRng(seededRng);
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-fetch('data/play-data.json?v=6').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
+fetch('data/play-data.json?v=20').then(r=>r.json()).then(d=>{PDATA=d;setData(d);renderSelect();loadOppPool();});
 
 /* 相手デッキは使用率トップ20からランダム。
    デッキ検索サイトの集計データ（6時間ごと更新）から現在の環境の
@@ -93,7 +93,7 @@ function sideHtml(idx,revealOpp){
    :`相手：${esc(oppEnergyLabel())}`;
  return `<div class="side ${idx===0?'me':''}">
  <div class="side-head"><span><span class="order-badge">${idx===g.first?'先攻':'後攻'}</span> ${head}</span>
- <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length}${idx===0&&g.current===0&&!(g.turn===0&&g.first===0)?' / エネルギー: '+p.zone+'（次: '+p.nextZone+'）':''}</span></div>
+ <span>${p.points}pt / 山札${p.deck.length} / 手札${p.hand.length} / エネルギー: ${g.current===idx&&p.zone?p.zone+(p.attached?'（付け済み）':''):'なし'}（次: ${p.nextZone||'?'}）</span></div>
  <div class="row">${monHtml(p.active,idx,'active')}</div>
  <div class="row">${[0,1,2].map(i=>monHtml(p.bench[i],idx)).join('')}</div></div>`;
 }
@@ -108,7 +108,7 @@ function boardHtml(revealOpp){
 function firstBannerHtml(){
  if(g.turn>1)return '';
  const meFirst=g.first===0;
- return `<div class="first-banner">${meFirst?'あなたが先攻です':'あなたが後攻です'}<span>${meFirst?'先攻1ターン目はドローとエネルギー付けがありません':'相手が先に動きます。あなたの最初の番からエネルギー付けができます'}</span></div>`;
+ return `<div class="first-banner">${meFirst?'あなたが先攻です':'あなたが後攻です'}<span>${meFirst?'先攻1ターン目はエネルギー付けができません（ドローはあります）':'相手が先に動きます。あなたの最初の番からエネルギー付けができます'}</span></div>`;
 }
 function filterOppLog(lines){return lines.filter(x=>!/^--- .*の番/.test(x));}
 function oppEventsHtml(){
@@ -196,7 +196,7 @@ function aiThoughtHtml(){
  if(!g.aiThoughts||!g.aiThoughts.length)return '';
  const rows=g.aiThoughts.map(t=>{
   const cands=t.candidates.slice(0,5).map(c=>
-   `<div class="cand${c.chosen?' chosen':''}">${c.chosen?'▶':'・'} ${esc(c.publicLabel)} <span class="score">評価${c.score}</span>${c.reason?`<span class="why">${esc(c.reason)}</span>`:''}</div>`).join('');
+   `<div class="cand${c.chosen?' chosen':''}">${c.chosen?'▶':'・'} ${esc(c.publicLabel)} <span class="score">評価${c.score}</span>${(c.publicReason||c.reason)?`<span class="why">${esc(c.publicReason||c.reason)}</span>`:''}</div>`).join('');
   return `<div class="thought">${cands}</div>`;}).join('');
  return `<details class="ai-think" open><summary>AIの考え（候補手と評価）</summary>
  <div class="ai-note">▶が選んだ手。評価は種類内の比較が中心で、選択は「特性→進化→ベンチ→トレーナーズ→エネルギー→にげる→ワザ」の優先順。選ばれなかった手札のカード名は伏せています。</div>
@@ -204,7 +204,7 @@ function aiThoughtHtml(){
 }
 function logHtml(){return `<div class="log" id="log">${esc(g.log.slice(-40).join('\n'))}</div>`;}
 function renderResult(){
- const rec={version:19,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
+ const rec={version:20,startedAt:g.startedAt,myDeck:g.ps[0].deckName,oppDeck:g.ps[1].deckName,
    winner:g.winner==='draw'?'draw':g.winner===0?'human':'ai',points:[g.ps[0].points,g.ps[1].points],actions:g.record,log:g.log};
  if(!g._saved){g._saved=true;
   try{const all=loadUnsent();all.push(rec);
